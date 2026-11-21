@@ -93,6 +93,15 @@ describe("criação consistente de agendamento", () => {
     expect((await createAppointment(initialDomainActionState, form(true))).error).toMatch(/Retorno não encontrado/);
   });
 
+  it.each(["40P01", "40001"])("orienta retry com a mesma chave após conflito de transações %s", async (code) => {
+    mocks.rpc.mockResolvedValueOnce({ data: null, error: { code, message: "transaction aborted" } });
+    const first = await createAppointment(initialDomainActionState, form(true));
+    expect(first.success).toBe(false);
+    expect(first.error).toMatch(/Tente novamente neste formulário/);
+    expect(mocks.rpc).toHaveBeenCalledWith("create_appointment_consistent", expect.objectContaining({ p_request_id: requestId }));
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
   it("preserva a mesma chave após falha de rede e permite retry sem dupla RPC por tentativa", async () => {
     const original = form(true);
     original.set("inicioLocal", "2027-01-10T14:30");

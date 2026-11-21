@@ -68,6 +68,9 @@ export async function createAppointment(
       if (error.code === "PGRST202") {
         return { success: false, error: "O agendamento está temporariamente indisponível. Avise a administração.", submitted };
       }
+      if (error.code === "40P01" || error.code === "40001") {
+        return { success: false, error: "Ocorreu um conflito temporário na agenda. Tente novamente neste formulário; a mesma solicitação não criará outra consulta.", submitted };
+      }
       if (error.code === "P0002") return { success: false, error: "Retorno não encontrado. Reabra a lista de retornos.", submitted };
       if (["23P01", "42501", "23514", "22023", "22P02"].includes(error.code ?? "")) {
         return { success: false, error: agendaError(error.code), submitted };

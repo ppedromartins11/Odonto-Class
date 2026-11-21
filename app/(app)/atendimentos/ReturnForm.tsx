@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { createReturn } from "@/app/(app)/retornos/actions";
-import { initialDomainActionState } from "@/lib/agenda/action-state";
+import { initialDomainActionState } from "@/lib/operational/types";
 
 export function ReturnForm({ attendanceId }: { attendanceId: string }) {
   const [state, action, pending] = useActionState(

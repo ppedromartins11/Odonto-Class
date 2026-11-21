@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useActionState, useMemo, useState } from "react";
 import { FileCheck2, ShieldCheck } from "lucide-react";
-import { initialDomainActionState } from "@/lib/agenda/action-state";
+import { initialDomainActionState } from "@/lib/operational/types";
 import { PatientPicker } from "@/app/(app)/agenda/PatientPicker";
 import { dateInputValueInCuiaba, dateTimeInputValueInCuiaba } from "@/lib/documents/date";
 import type { PerfilUsuario } from "@/lib/auth/session";

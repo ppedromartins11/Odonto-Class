@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { Download, FileImage, FileText, Upload } from "lucide-react";
-import { initialDomainActionState } from "@/lib/agenda/action-state";
+import { initialDomainActionState } from "@/lib/operational/types";
 import type { FileCategory, PatientFile } from "@/lib/operational/types";
 import { uploadPatientFile } from "./file-actions";
 

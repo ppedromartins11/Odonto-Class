@@ -17,7 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { PatientPicker } from "@/app/(app)/agenda/PatientPicker";
-import { initialDomainActionState } from "@/lib/agenda/action-state";
+import { initialDomainActionState } from "@/lib/operational/types";
 import { formatClinicDate, todayInClinic } from "@/lib/agenda/dates";
 import {
   KANBAN_STATUSES,

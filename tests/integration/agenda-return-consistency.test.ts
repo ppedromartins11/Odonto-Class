@@ -119,6 +119,16 @@ describe.skipIf(!localOnly)("A1: criação atômica e repetível de consulta e r
     expect(audit.count).toBe(1);
   });
 
+  it("não permite que outro operador reutilize a chave de uma consulta", async () => {
+    const input = args(17);
+    const first = await reception.rpc("create_appointment_consistent", input);
+    expect(first.error).toBeNull();
+    appointmentIds.push((first.data as { id: string }).id);
+    const anotherActor = await admin.rpc("create_appointment_consistent", input);
+    expect(anotherActor.error?.code).toBe("42501");
+    expect(await countRequest(input.p_request_id)).toBe(1);
+  });
+
   it("vincula retorno atomicamente, sem criar consulta quando o vínculo é inválido", async () => {
     const returnId = await createReturn();
     const invalid = args(2, randomUUID(), returnId, otherPatientId);

@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { initialDomainActionState } from "@/lib/agenda/action-state";
+import { initialDomainActionState } from "@/lib/operational/types";
 import type { ReturnStatus } from "@/lib/operational/types";
 import { setReturnStatus } from "./actions";
 

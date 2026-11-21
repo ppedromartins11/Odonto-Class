@@ -1,0 +1,10 @@
+{
+  "files.exclude": {
+    "**/node_modules": true,
+    ".next": true,
+    ".vercel": true,
+    ".temp": true,
+    ".tmp": true,
+    ".tmp-supabase-cli": true
+  }
+}
