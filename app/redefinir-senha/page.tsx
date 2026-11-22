@@ -14,9 +14,9 @@ export default async function RedefinirSenhaPage() {
         </div>
 
         <div className="rounded-xl border border-border bg-card p-6 shadow-sm sm:p-7">
-          <h2 className="text-base font-medium text-card-foreground mb-4">
+          <h1 className="text-base font-medium text-card-foreground mb-4">
             Definir nova senha
-          </h2>
+          </h1>
           {flow ? (
             <ResetPasswordForm />
           ) : (
