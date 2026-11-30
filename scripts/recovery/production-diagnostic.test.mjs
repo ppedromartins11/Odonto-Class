@@ -1,18 +1,19 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { credential, evaluate, render } from '../recovery-production-diagnostic.mjs';
+import { APPLIED_VERSIONS, PENDING_VERSIONS, LOCAL_VERSIONS, EXPECTED_SERVER, EXPECTED_COUNT, EXPECTED_MAX } from './production-baseline.mjs';
 
-const versions = Array.from({ length: 33 }, (_, i) => String(i + 1).padStart(4, '0'));
+const versions = [...LOCAL_VERSIONS];
 const target = { productionTarget: true, qaExcluded: true };
-const baseline = () => ({ databaseExpected: true, serverVersion: '17.6', serverExpected: true,
-  backendTls: true, readOnly: true, migrationCount: 31, migrationMax: '0031', migrations: versions.slice(0, 31) });
+const baseline = () => ({ databaseExpected: true, serverVersion: EXPECTED_SERVER, serverExpected: true,
+  backendTls: true, readOnly: true, migrationCount: EXPECTED_COUNT, migrationMax: EXPECTED_MAX, migrations: [...APPLIED_VERSIONS] });
 
 test('backend TLS mismatch is preserved independently from client verify-full', () => {
   const result = evaluate({ ...baseline(), backendTls: false }, true, target, versions);
   assert.equal(result.flags.TLS_VERIFY_FULL, true);
   assert.deepEqual(result.divergent, ['pg_stat_ssl.ssl']);
   assert.match(render(result), /serverTlsFlag \(pg_stat_ssl.ssl\): false/);
-  assert.deepEqual(result.pending, ['0032', '0033']);
+  assert.deepEqual(result.pending, PENDING_VERSIONS);
 });
 
 test('each unexpected migration/version/database/read-only condition survives evaluation', () => {
@@ -20,7 +21,7 @@ test('each unexpected migration/version/database/read-only condition survives ev
     readOnly: false, migrationCount: 32, migrationMax: '0032', migrations: versions.slice(0, 32) }, true, target, versions);
   for (const name of ['DATABASE_NAME', 'POSTGRES_SERVER_VERSION', 'transaction_read_only', 'MIGRATION_COUNT_MATCH',
     'MAX_MIGRATION_MATCH', 'PENDING_MATCH', 'MIGRATION_SEQUENCE_MATCH']) assert.ok(result.divergent.includes(name));
-  assert.deepEqual(result.pending, ['0033']);
+  assert.deepEqual(result.pending, ['0033', '0034', '20261123133303', '20261124022940', '20261124031011']);
 });
 
 test('vendor numeric version remains visible without losing independent diagnostic flags', () => {

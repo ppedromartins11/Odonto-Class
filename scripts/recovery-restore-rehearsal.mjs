@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APPLIED_VERSIONS, EXPECTED_COUNT, EXPECTED_MAX } from './recovery/production-baseline.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LABEL = 'odonto.recovery.rehearsal';
@@ -66,7 +67,7 @@ function canonical(value) {
 function same(a, b) { return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b)); }
 
 export function validateBackupManifest(manifest) {
-  if (manifest.sourceProjectRef !== 'sqouddqzpmkofenyufuj' || manifest.authBackupStrategy !== 'REDUCED AUTH BACKUP' || manifest.migrationMax !== '0031' || manifest.migrationCount !== 31 || manifest.tlsMode !== 'verify-full' || manifest.connectionMode !== 'SESSION_POOLER') fail('DATABASE_BACKUP_GATE_MISMATCH');
+  if (manifest.sourceProjectRef !== 'sqouddqzpmkofenyufuj' || manifest.authBackupStrategy !== 'REDUCED AUTH BACKUP' || manifest.migrationMax !== EXPECTED_MAX || manifest.migrationCount !== EXPECTED_COUNT || manifest.tlsMode !== 'verify-full' || manifest.connectionMode !== 'SESSION_POOLER') fail('DATABASE_BACKUP_GATE_MISMATCH');
   if (!Array.isArray(manifest.files) || manifest.files.length !== 3 || new Set(manifest.files.map((entry) => entry.filename)).size !== 3) fail('DATABASE_FILE_SET_MISMATCH');
   for (const filename of ['roles.sql', 'schema.sql', 'data.sql']) {
     const entry = manifest.files.find((item) => item.filename === filename);
@@ -113,7 +114,7 @@ async function preflight(run) {
   const source = await json(path.join(manifestDir, 'source-catalog.json'));
   const counts = await json(path.join(manifestDir, 'source-counts.json'));
   const authReduction = await json(path.join(manifestDir, 'auth-reduction.json'));
-  if (!same(source.schemaMigrations, Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(4, '0')))) fail('SOURCE_MIGRATION_STATE_MISMATCH');
+  if (!same(source.schemaMigrations, APPLIED_VERSIONS)) fail('SOURCE_MIGRATION_STATE_MISMATCH');
   if (!source.managedMigrations?.authMax || !Number.isSafeInteger(source.managedMigrations?.storageMax)) fail('MANAGED_MIGRATION_EVIDENCE_REQUIRED');
   for (const key of KEYS.filter((key) => key !== 'managedSecurity')) if (!Array.isArray(source[key])) fail('SOURCE_CATALOG_EVIDENCE_INCOMPLETE');
   for (const key of ['tables', 'policies', 'tableGrants', 'schemaGrants', 'functionGrants']) if (!Array.isArray(source.managedSecurity?.[key])) fail('SOURCE_MANAGED_SECURITY_EVIDENCE_INCOMPLETE');

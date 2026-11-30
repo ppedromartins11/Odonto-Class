@@ -5,6 +5,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { readFile, writeFile, stat, realpath, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APPLIED_VERSIONS, PENDING_VERSIONS, EXPECTED_SERVER, EXPECTED_COUNT, EXPECTED_MAX, LOCAL_VERSIONS, exactVersions, migrationVersionsFromFiles } from './recovery/production-baseline.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SOURCES = path.join(HERE, 'recovery');
@@ -193,7 +194,7 @@ BEGIN READ ONLY;
 SELECT '__PROBE_JSON__' || json_build_object('database', current_database(), 'server', regexp_replace(current_setting('server_version'), '[^0-9.].*$', ''),
  'tls', (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()),
  'readOnly', current_setting('transaction_read_only'),
- 'migrations', (SELECT json_agg(CASE WHEN version ~ '^[0-9]{4}$' THEN version ELSE 'INVALID' END ORDER BY version) FROM supabase_migrations.schema_migrations))::text;
+ 'migrations', (SELECT json_agg(CASE WHEN version ~ '^([0-9]{4}|[0-9]{14})$' THEN version ELSE 'INVALID' END ORDER BY version) FROM supabase_migrations.schema_migrations))::text;
 ROLLBACK;`;
 
 // Conninfo may include host/user; it stays only in container memory. Only TLS boolean and marked JSON leave it.
@@ -206,12 +207,11 @@ if output=$(psql -X -qAt --no-password -v ON_ERROR_STOP=1); then
 else exit 60; fi`;
 
 function validateProbe(probe, localVersions) {
-  const expected = Array.from({ length:31 }, (_,i) => String(i+1).padStart(4,'0'));
-  if (probe.database !== 'postgres' || probe.server !== '17.6' || probe.clientTls !== true || probe.readOnly !== 'on') fail('PRODUCTION_PROBE_MISMATCH');
+  if (probe.database !== 'postgres' || probe.server !== EXPECTED_SERVER || probe.clientTls !== true || probe.readOnly !== 'on') fail('PRODUCTION_PROBE_MISMATCH');
   // pg_stat_ssl is endpoint->backend, distinct from libpq->endpoint TLS at the approved session pooler.
   if (![true,false].includes(probe.tls)) fail('BACKEND_TLS_EVIDENCE_MISSING');
-  if (JSON.stringify(probe.migrations) !== JSON.stringify(expected)) fail('MIGRATION_STATE_MISMATCH');
-  if (JSON.stringify(localVersions.filter((v) => !expected.includes(v))) !== JSON.stringify(['0032','0033']) || !expected.every((v) => localVersions.includes(v))) fail('PENDING_MIGRATION_STATE_MISMATCH');
+  if (!exactVersions(probe.migrations, APPLIED_VERSIONS)) fail('MIGRATION_STATE_MISMATCH');
+  if (!exactVersions(localVersions, LOCAL_VERSIONS)) fail('PENDING_MIGRATION_STATE_MISMATCH');
 }
 
 const AUTH_TRIGGER_BINDING_SQL = `BEGIN READ ONLY;
@@ -372,7 +372,7 @@ async function main() {
   if (args.includes('--backup')) for (const name of ['roles.sql','schema.sql','data.sql']) if (existsSync(path.join(run,'database',name))) fail('BACKUP_FILE_ALREADY_EXISTS');
   stage = 'SOURCE_VALIDATION';
   const config = await sourceConfig();
-  const localVersions = (await readdir(path.join(HERE,'..','supabase','migrations'))).map((name)=>name.match(/^([0-9]{4})_.+\.sql$/)?.[1]).filter(Boolean).sort();
+  const localVersions = migrationVersionsFromFiles(await readdir(path.join(HERE,'..','supabase','migrations')));
   stage = 'LOCAL_DOCKER_VALIDATION';
   await assertLocalDocker();
   stage = 'CLIENT_VERSION';
@@ -384,9 +384,9 @@ async function main() {
   const probe = await query(run, values, PROBE, { probe:true });
   validateProbe(probe, localVersions);
   stage = 'PROBE_EVIDENCE';
-  const evidence = { timestamp:new Date().toISOString(), sourceProjectRef:PROD, database:'postgres', postgresServerVersion:probe.server, postgresClientVersion:client, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', migrationCount:31, migrationMax:'0031', pending:['0032','0033'], dockerImage:IMAGE, dockerDigest:DIGEST, authBackupStrategy:STRATEGY, recoveryGap:GAP, localProtection:protection };
+  const evidence = { timestamp:new Date().toISOString(), sourceProjectRef:PROD, database:'postgres', postgresServerVersion:probe.server, postgresClientVersion:client, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, pending:PENDING_VERSIONS, dockerImage:IMAGE, dockerDigest:DIGEST, authBackupStrategy:STRATEGY, recoveryGap:GAP, localProtection:protection };
   await writeFile(path.join(run,'manifests',`database-probe-${Date.now()}.json`), JSON.stringify(evidence,null,2), {flag:'wx'});
-  console.log(JSON.stringify({ productionTarget:'PASS', qaExcluded:'PASS', connectionMode:'SESSION_POOLER', clientTlsVerifyFull:'PASS', postgresClient:client, postgresServer:probe.server, migrationCount:31, migrationMax:'0031', pending:['0032','0033'], parentAcl:'PASS', backupAcl:'PASS', bitlocker:'PASS', bitlockerEvidence:protection.bitlockerEvidence }));
+  console.log(JSON.stringify({ productionTarget:'PASS', qaExcluded:'PASS', connectionMode:'SESSION_POOLER', clientTlsVerifyFull:'PASS', postgresClient:client, postgresServer:probe.server, migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, pending:PENDING_VERSIONS, parentAcl:'PASS', backupAcl:'PASS', bitlocker:'PASS', bitlockerEvidence:protection.bitlockerEvidence }));
   if (args.includes('--probe-only')) return;
   for (const name of ['roles.sql', 'schema.sql', 'data.sql']) if (existsSync(path.join(run, 'database', name))) fail('BACKUP_FILE_ALREADY_EXISTS');
   stage = 'EXPORT_SNAPSHOT';
@@ -394,6 +394,7 @@ async function main() {
   try {
     stage = 'SOURCE_CATALOG';
     const catalog = await query(run, values, snapshotSql(keeper.token, CATALOG));
+    if (!exactVersions(catalog.schemaMigrations, APPLIED_VERSIONS)) fail('MIGRATION_STATE_CHANGED_AFTER_PROBE');
     if (catalog.unsafeRoleConfigCount !== 0 || catalog.foreignObjectCount !== 0) fail('SOURCE_SECRET_SURFACE_REVIEW_REQUIRED');
     const extraTables=extraDataTables(catalog,config);
     for (const {schema,name} of extraTables) if (![schema,name].every((n)=>/^[a-z_][a-z0-9_]*$/.test(n))) fail('UNSUPPORTED_EXTRA_CATALOG_IDENTIFIER');
@@ -437,7 +438,7 @@ async function main() {
       console.log(`${name}: PASS (nonempty, exit 0, SHA-256 computed)`);
     }
     // Exactly the user-approved manifest field set; private supporting evidence is separate.
-    const manifest = { timestamp:evidence.timestamp, sourceProjectRef:PROD, postgresServerVersion:probe.server, postgresClientVersion:client, migrationCount:31, migrationMax:'0031', authBackupStrategy:STRATEGY, recoveryGap:GAP, dockerImage:IMAGE, dockerDigest:DIGEST, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', files };
+    const manifest = { timestamp:evidence.timestamp, sourceProjectRef:PROD, postgresServerVersion:probe.server, postgresClientVersion:client, migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, authBackupStrategy:STRATEGY, recoveryGap:GAP, dockerImage:IMAGE, dockerDigest:DIGEST, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', files };
     await writeFile(path.join(run, 'manifests', 'database-backup-manifest.json'), JSON.stringify(manifest, null, 2), { flag:'wx' });
     console.log(JSON.stringify({ counts: { authUsers:counts['auth.users'], profiles:counts['public.usuarios'], patients:counts['public.pacientes'], appointments:counts['public.agendamentos'], attendances:counts['public.atendimentos'], budgets:counts['public.orcamentos'], payments:counts['public.pagamentos'], storageObjects:counts['storage.objects'] }, databaseBackup:'PASS', databaseIntegrity:'PASS', strategy:STRATEGY, recoveryGap:GAP }));
   } finally { await keeper.close(); }

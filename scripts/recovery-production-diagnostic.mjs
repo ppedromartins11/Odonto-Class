@@ -5,6 +5,7 @@ import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { childEnvironment, WRAPPER, FIELDS } from './recovery-database-backup.mjs';
+import { APPLIED_VERSIONS, PENDING_VERSIONS, EXPECTED_SERVER, EXPECTED_COUNT, EXPECTED_MAX, LOCAL_VERSIONS, exactVersions, migrationVersionsFromFiles } from './recovery/production-baseline.mjs';
 
 const PROD = 'sqouddqzpmkofenyufuj';
 const QA = 'zxvpyxvhymuibaxgxetf';
@@ -18,12 +19,12 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT '__DIAGNOSTIC_JSON__' || json_build_object(
  'databaseExpected', current_database() = 'postgres',
  'serverVersion', regexp_replace(current_setting('server_version'), '[^0-9.].*$', ''),
- 'serverExpected', current_setting('server_version') ~ '^17[.]6(\\s|$)',
+ 'serverExpected', regexp_replace(current_setting('server_version'), '[^0-9.].*$', '') = '${EXPECTED_SERVER}',
  'backendTls', (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()),
  'readOnly', current_setting('transaction_read_only') = 'on',
  'migrationCount', (SELECT count(*) FROM supabase_migrations.schema_migrations),
- 'migrationMax', (SELECT CASE WHEN max(version) ~ '^[0-9]{4}$' THEN max(version) ELSE 'INVALID' END FROM supabase_migrations.schema_migrations),
- 'migrations', (SELECT coalesce(json_agg(CASE WHEN version ~ '^[0-9]{4}$' THEN version ELSE 'INVALID' END ORDER BY version), '[]'::json) FROM supabase_migrations.schema_migrations)
+ 'migrationMax', (SELECT CASE WHEN max(version) ~ '^([0-9]{4}|[0-9]{14})$' THEN max(version) ELSE 'INVALID' END FROM supabase_migrations.schema_migrations),
+ 'migrations', (SELECT coalesce(json_agg(CASE WHEN version ~ '^([0-9]{4}|[0-9]{14})$' THEN version ELSE 'INVALID' END ORDER BY version), '[]'::json) FROM supabase_migrations.schema_migrations)
 )::text;
 ROLLBACK;
 `;
@@ -83,20 +84,19 @@ function invokeDocker(args, input) {
 }
 
 function evaluate(probe, clientTls, target, localVersions) {
-  if (!probe || !Array.isArray(probe.migrations) || probe.migrations.some((v) => !/^(?:[0-9]{4}|INVALID)$/.test(v))
-      || !Number.isSafeInteger(probe.migrationCount) || !/^(?:[0-9]{4}|INVALID)$/.test(probe.migrationMax)
+  if (!probe || !Array.isArray(probe.migrations) || probe.migrations.some((v) => !/^(?:[0-9]{4}|[0-9]{14}|INVALID)$/.test(v))
+      || !Number.isSafeInteger(probe.migrationCount) || !/^(?:[0-9]{4}|[0-9]{14}|INVALID)$/.test(probe.migrationMax)
       || typeof probe.serverVersion !== 'string' || probe.serverVersion.length > 64 || !/^[0-9]+(?:\.[0-9]+){1,7}$/.test(probe.serverVersion)
       || !['databaseExpected', 'serverExpected', 'readOnly'].every((key) => typeof probe[key] === 'boolean')
       || ![true, false, null].includes(probe.backendTls)) throw new Error('SANITIZED_PROBE_SHAPE_INVALID');
-  const expectedMigrations = Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(4, '0'));
   const pending = localVersions.filter((v) => !probe.migrations.includes(v));
-  const exactMigrations = JSON.stringify(probe.migrations) === JSON.stringify(expectedMigrations);
-  const pendingMatch = JSON.stringify(pending) === JSON.stringify(['0032', '0033']);
+  const exactMigrations = exactVersions(probe.migrations, APPLIED_VERSIONS);
+  const pendingMatch = exactVersions(pending, PENDING_VERSIONS) && exactVersions(localVersions, LOCAL_VERSIONS);
   const flags = {
     CONNECTIVITY: true, TLS_VERIFY_FULL: clientTls, DATABASE_NAME: probe.databaseExpected,
     POSTGRES_SERVER_VERSION: probe.serverExpected, PRODUCTION_TARGET: target.productionTarget,
-    QA_EXCLUDED: target.qaExcluded, MIGRATION_COUNT_MATCH: probe.migrationCount === 31,
-    MAX_MIGRATION_MATCH: probe.migrationMax === '0031', PENDING_MATCH: pendingMatch,
+    QA_EXCLUDED: target.qaExcluded, MIGRATION_COUNT_MATCH: probe.migrationCount === EXPECTED_COUNT,
+    MAX_MIGRATION_MATCH: probe.migrationMax === EXPECTED_MAX, PENDING_MATCH: pendingMatch,
     // Original compound conditions retained independently, without conflating backend/client TLS.
     'pg_stat_ssl.ssl': probe.backendTls === true,
     transaction_read_only: probe.readOnly,
@@ -117,13 +117,13 @@ POSTGRES_SERVER_VERSION: ${p.serverVersion}
 PRODUCTION_TARGET: ${status(f.PRODUCTION_TARGET)}
 QA_EXCLUDED: ${status(f.QA_EXCLUDED)}
 MIGRATION_COUNT: ${p.migrationCount}
-EXPECTED_MIGRATION_COUNT: 31
+EXPECTED_MIGRATION_COUNT: ${EXPECTED_COUNT}
 MIGRATION_COUNT_MATCH: ${status(f.MIGRATION_COUNT_MATCH)}
 MAX_MIGRATION: ${p.migrationMax}
-EXPECTED_MAX_MIGRATION: 0031
+EXPECTED_MAX_MIGRATION: ${EXPECTED_MAX}
 MAX_MIGRATION_MATCH: ${status(f.MAX_MIGRATION_MATCH)}
 PENDING_MIGRATIONS: ${pending.join(',') || 'NONE'}
-EXPECTED_PENDING: 0032,0033
+EXPECTED_PENDING: ${PENDING_VERSIONS.join(',')}
 PENDING_MATCH: ${status(f.PENDING_MATCH)}
 
 DIVERGENT_FIELD:
@@ -145,8 +145,7 @@ async function main() {
   if (process.argv.slice(2).join(' ') !== '--execute-once') throw new Error('EXPLICIT_SINGLE_PROBE_REQUIRED');
   const target = credential(process.env.PRODUCTION_DB_URL);
   if (!existsSync(CA)) throw new Error('CA_ABSENT');
-  const localVersions = (await readdir(path.join(ROOT, 'supabase', 'migrations')))
-    .map((name) => name.match(/^([0-9]{4})_.+\.sql$/)?.[1]).filter(Boolean).sort();
+  const localVersions = migrationVersionsFromFiles(await readdir(path.join(ROOT, 'supabase', 'migrations')));
   const context = await invokeDocker(['context', 'inspect']);
   if (context.code !== 0) throw new Error('LOCAL_DOCKER_UNAVAILABLE');
   const endpoint = JSON.parse(context.output)?.[0]?.Endpoints?.docker?.Host;
