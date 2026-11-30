@@ -1,0 +1,42 @@
+name: Release local integration
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - "tests/integration/**"
+      - "scripts/release/**"
+      - "scripts/recovery/production-baseline.mjs"
+      - ".github/workflows/release-local-integration.yml"
+      - "package-lock.json"
+      - "app/(app)/documentos/**"
+      - "app/(app)/pacientes/**"
+      - "app/(app)/orcamentos/**"
+      - "app/(app)/agenda/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  local-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Disposable Supabase integration (synthetic data only)
+        run: node scripts/release/local-integration.mjs --github-hosted-disposable
