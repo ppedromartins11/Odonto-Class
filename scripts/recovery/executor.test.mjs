@@ -2,6 +2,7 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
+import { APPLIED_VERSIONS, LOCAL_VERSIONS, EXPECTED_SERVER } from './production-baseline.mjs';
 import { sourceConfig, authProjection, childEnvironment, WRAPPER, FIELDS, parseCredential, validateProbe, extraDataTables, AUTH_JSON_POLICY, PROBE, PROBE_INSIDE, AUTH_TRIGGER_BINDING_SQL, validateAuthTriggerBindings } from '../recovery-database-backup.mjs';
 
 test('official pinned configuration lists preserve Auth and Storage data but omit their schema', async () => {
@@ -50,15 +51,15 @@ test('accepted target is exclusively the Production session pooler on port 5432'
 });
 
 test('backend ssl false is accepted only with proven endpoint TLS and exact approved migration state', () => {
-  const versions=Array.from({length:33},(_,i)=>String(i+1).padStart(4,'0'));
-  const probe={database:'postgres',server:'17.6',clientTls:true,readOnly:'on',tls:false,migrations:versions.slice(0,31)};
+  const versions=[...LOCAL_VERSIONS];
+  const probe={database:'postgres',server:EXPECTED_SERVER,clientTls:true,readOnly:'on',tls:false,migrations:[...APPLIED_VERSIONS]};
   assert.doesNotThrow(()=>validateProbe(probe,versions));
   assert.throws(()=>validateProbe({...probe,clientTls:false},versions),/PRODUCTION_PROBE_MISMATCH/);
   assert.throws(()=>validateProbe({...probe,tls:null},versions),/BACKEND_TLS_EVIDENCE_MISSING/);
-  assert.throws(()=>validateProbe({...probe,server:'17.7'},versions),/PRODUCTION_PROBE_MISMATCH/);
+  assert.throws(()=>validateProbe({...probe,server:'17.6'},versions),/PRODUCTION_PROBE_MISMATCH/);
   assert.throws(()=>validateProbe({...probe,readOnly:'off'},versions),/PRODUCTION_PROBE_MISMATCH/);
-  assert.throws(()=>validateProbe(probe,versions.slice(0,32)),/PENDING_MIGRATION_STATE_MISMATCH/);
-  assert.throws(()=>validateProbe({...probe,migrations:versions.slice(0,32)},versions),/MIGRATION_STATE_MISMATCH/);
+  assert.throws(()=>validateProbe(probe,versions.filter(v=>v!=='0034')),/PENDING_MIGRATION_STATE_MISMATCH/);
+  assert.throws(()=>validateProbe({...probe,migrations:[...APPLIED_VERSIONS,'0034'].sort()},versions),/MIGRATION_STATE_MISMATCH/);
   assert.equal((PROBE.match(/\\conninfo/g)||[]).length,1);
   assert.equal((PROBE_INSIDE.match(/psql -X/g)||[]).length,1);
   assert.match(PROBE_INSIDE,/CLIENT_TLS=/);

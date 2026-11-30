@@ -5,6 +5,7 @@ import { createReadStream, existsSync } from 'node:fs';
 import { readFile, writeFile, stat, realpath, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APPLIED_VERSIONS, PENDING_VERSIONS, EXPECTED_SERVER, EXPECTED_COUNT, EXPECTED_MAX, LOCAL_VERSIONS, exactVersions, migrationVersionsFromFiles } from './recovery/production-baseline.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SOURCES = path.join(HERE, 'recovery');
@@ -193,7 +194,7 @@ BEGIN READ ONLY;
 SELECT '__PROBE_JSON__' || json_build_object('database', current_database(), 'server', regexp_replace(current_setting('server_version'), '[^0-9.].*$', ''),
  'tls', (SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()),
  'readOnly', current_setting('transaction_read_only'),
- 'migrations', (SELECT json_agg(CASE WHEN version ~ '^[0-9]{4}$' THEN version ELSE 'INVALID' END ORDER BY version) FROM supabase_migrations.schema_migrations))::text;
+ 'migrations', (SELECT json_agg(CASE WHEN version ~ '^([0-9]{4}|[0-9]{14}) THEN version ELSE 'INVALID' END ORDER BY version) FROM supabase_migrations.schema_migrations))::text;
 ROLLBACK;`;
 
 // Conninfo may include host/user; it stays only in container memory. Only TLS boolean and marked JSON leave it.
@@ -206,12 +207,11 @@ if output=$(psql -X -qAt --no-password -v ON_ERROR_STOP=1); then
 else exit 60; fi`;
 
 function validateProbe(probe, localVersions) {
-  const expected = Array.from({ length:31 }, (_,i) => String(i+1).padStart(4,'0'));
-  if (probe.database !== 'postgres' || probe.server !== '17.6' || probe.clientTls !== true || probe.readOnly !== 'on') fail('PRODUCTION_PROBE_MISMATCH');
+  if (probe.database !== 'postgres' || probe.server !== EXPECTED_SERVER || probe.clientTls !== true || probe.readOnly !== 'on') fail('PRODUCTION_PROBE_MISMATCH');
   // pg_stat_ssl is endpoint->backend, distinct from libpq->endpoint TLS at the approved session pooler.
   if (![true,false].includes(probe.tls)) fail('BACKEND_TLS_EVIDENCE_MISSING');
-  if (JSON.stringify(probe.migrations) !== JSON.stringify(expected)) fail('MIGRATION_STATE_MISMATCH');
-  if (JSON.stringify(localVersions.filter((v) => !expected.includes(v))) !== JSON.stringify(['0032','0033']) || !expected.every((v) => localVersions.includes(v))) fail('PENDING_MIGRATION_STATE_MISMATCH');
+  if (!exactVersions(probe.migrations, APPLIED_VERSIONS)) fail('MIGRATION_STATE_MISMATCH');
+  if (!exactVersions(localVersions, LOCAL_VERSIONS)) fail('PENDING_MIGRATION_STATE_MISMATCH');
 }
 
 const AUTH_TRIGGER_BINDING_SQL = `BEGIN READ ONLY;
@@ -372,7 +372,7 @@ async function main() {
   if (args.includes('--backup')) for (const name of ['roles.sql','schema.sql','data.sql']) if (existsSync(path.join(run,'database',name))) fail('BACKUP_FILE_ALREADY_EXISTS');
   stage = 'SOURCE_VALIDATION';
   const config = await sourceConfig();
-  const localVersions = (await readdir(path.join(HERE,'..','supabase','migrations'))).map((name)=>name.match(/^([0-9]{4})_.+\.sql$/)?.[1]).filter(Boolean).sort();
+  const localVersions = migrationVersionsFromFiles(await readdir(path.join(HERE,'..','supabase','migrations')));
   stage = 'LOCAL_DOCKER_VALIDATION';
   await assertLocalDocker();
   stage = 'CLIENT_VERSION';
@@ -384,9 +384,9 @@ async function main() {
   const probe = await query(run, values, PROBE, { probe:true });
   validateProbe(probe, localVersions);
   stage = 'PROBE_EVIDENCE';
-  const evidence = { timestamp:new Date().toISOString(), sourceProjectRef:PROD, database:'postgres', postgresServerVersion:probe.server, postgresClientVersion:client, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', migrationCount:31, migrationMax:'0031', pending:['0032','0033'], dockerImage:IMAGE, dockerDigest:DIGEST, authBackupStrategy:STRATEGY, recoveryGap:GAP, localProtection:protection };
+  const evidence = { timestamp:new Date().toISOString(), sourceProjectRef:PROD, database:'postgres', postgresServerVersion:probe.server, postgresClientVersion:client, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, pending:PENDING_VERSIONS, dockerImage:IMAGE, dockerDigest:DIGEST, authBackupStrategy:STRATEGY, recoveryGap:GAP, localProtection:protection };
   await writeFile(path.join(run,'manifests',`database-probe-${Date.now()}.json`), JSON.stringify(evidence,null,2), {flag:'wx'});
-  console.log(JSON.stringify({ productionTarget:'PASS', qaExcluded:'PASS', connectionMode:'SESSION_POOLER', clientTlsVerifyFull:'PASS', postgresClient:client, postgresServer:probe.server, migrationCount:31, migrationMax:'0031', pending:['0032','0033'], parentAcl:'PASS', backupAcl:'PASS', bitlocker:'PASS', bitlockerEvidence:protection.bitlockerEvidence }));
+  console.log(JSON.stringify({ productionTarget:'PASS', qaExcluded:'PASS', connectionMode:'SESSION_POOLER', clientTlsVerifyFull:'PASS', postgresClient:client, postgresServer:probe.server, migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, pending:PENDING_VERSIONS, parentAcl:'PASS', backupAcl:'PASS', bitlocker:'PASS', bitlockerEvidence:protection.bitlockerEvidence }));
   if (args.includes('--probe-only')) return;
   for (const name of ['roles.sql', 'schema.sql', 'data.sql']) if (existsSync(path.join(run, 'database', name))) fail('BACKUP_FILE_ALREADY_EXISTS');
   stage = 'EXPORT_SNAPSHOT';
@@ -394,6 +394,7 @@ async function main() {
   try {
     stage = 'SOURCE_CATALOG';
     const catalog = await query(run, values, snapshotSql(keeper.token, CATALOG));
+    if (!exactVersions(catalog.schemaMigrations, APPLIED_VERSIONS)) fail('MIGRATION_STATE_CHANGED_AFTER_PROBE');
     if (catalog.unsafeRoleConfigCount !== 0 || catalog.foreignObjectCount !== 0) fail('SOURCE_SECRET_SURFACE_REVIEW_REQUIRED');
     const extraTables=extraDataTables(catalog,config);
     for (const {schema,name} of extraTables) if (![schema,name].every((n)=>/^[a-z_][a-z0-9_]*$/.test(n))) fail('UNSUPPORTED_EXTRA_CATALOG_IDENTIFIER');
@@ -437,7 +438,265 @@ async function main() {
       console.log(`${name}: PASS (nonempty, exit 0, SHA-256 computed)`);
     }
     // Exactly the user-approved manifest field set; private supporting evidence is separate.
-    const manifest = { timestamp:evidence.timestamp, sourceProjectRef:PROD, postgresServerVersion:probe.server, postgresClientVersion:client, migrationCount:31, migrationMax:'0031', authBackupStrategy:STRATEGY, recoveryGap:GAP, dockerImage:IMAGE, dockerDigest:DIGEST, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', files };
+    const manifest = { timestamp:evidence.timestamp, sourceProjectRef:PROD, postgresServerVersion:probe.server, postgresClientVersion:client, migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, authBackupStrategy:STRATEGY, recoveryGap:GAP, dockerImage:IMAGE, dockerDigest:DIGEST, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', files };
+    await writeFile(path.join(run, 'manifests', 'database-backup-manifest.json'), JSON.stringify(manifest, null, 2), { flag:'wx' });
+    console.log(JSON.stringify({ counts: { authUsers:counts['auth.users'], profiles:counts['public.usuarios'], patients:counts['public.pacientes'], appointments:counts['public.agendamentos'], attendances:counts['public.atendimentos'], budgets:counts['public.orcamentos'], payments:counts['public.pagamentos'], storageObjects:counts['storage.objects'] }, databaseBackup:'PASS', databaseIntegrity:'PASS', strategy:STRATEGY, recoveryGap:GAP }));
+  } finally { await keeper.close(); }
+}
+
+export { sourceConfig, authProjection, childEnvironment, WRAPPER, FIELDS, parseCredential, validateProbe, extraDataTables, AUTH_JSON_POLICY, PROBE, PROBE_INSIDE, AUTH_TRIGGER_BINDING_SQL, validateAuthTriggerBindings };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((error) => {
+  // Raw exceptions/SQL/stderr can contain credentials or rows. Emit only our fixed error codes.
+  const safe = /^(?:ACTION_REQUIRED: (?:PRODUCTION_DB_URL|AUTH_BACKUP_STRATEGY)|[A-Z][A-Z0-9_]+|DOCKER_OPERATION_FAILED_EXIT_[0-9]+_CLASS_[A-Z]+_STDERR_SHA256_[a-f0-9]{64})$/.test(error?.message || '') ? error.message : 'RECOVERY_EXECUTOR_FAILED_REDACTED';
+  console.error(`${stage}: ${safe}`);
+  process.exitCode = 1;
+});
+ THEN version ELSE 'INVALID' END ORDER BY version) FROM supabase_migrations.schema_migrations))::text;
+ROLLBACK;`;
+
+// Conninfo may include host/user; it stays only in container memory. Only TLS boolean and marked JSON leave it.
+const PROBE_INSIDE = `set -euo pipefail
+if output=$(psql -X -qAt --no-password -v ON_ERROR_STOP=1); then
+  printf '%s\\n' "$output" | awk '
+    /^SSL connection \\(/ { tls = 1 }
+    /^__PROBE_JSON__/ { sub(/^__PROBE_JSON__/, ""); result = $0; count++ }
+    END { if (count != 1) exit 61; print "CLIENT_TLS=" (tls ? "true" : "false"); print result }'
+else exit 60; fi`;
+
+function validateProbe(probe, localVersions) {
+  if (probe.database !== 'postgres' || probe.server !== EXPECTED_SERVER || probe.clientTls !== true || probe.readOnly !== 'on') fail('PRODUCTION_PROBE_MISMATCH');
+  // pg_stat_ssl is endpoint->backend, distinct from libpq->endpoint TLS at the approved session pooler.
+  if (![true,false].includes(probe.tls)) fail('BACKEND_TLS_EVIDENCE_MISSING');
+  if (!exactVersions(probe.migrations, APPLIED_VERSIONS)) fail('MIGRATION_STATE_MISMATCH');
+  if (!exactVersions(localVersions, LOCAL_VERSIONS)) fail('PENDING_MIGRATION_STATE_MISMATCH');
+}
+
+const AUTH_TRIGGER_BINDING_SQL = `BEGIN READ ONLY;
+SELECT json_build_object(
+ 'totalUserTriggers',(SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='auth' AND c.relname='users' AND NOT t.tgisinternal),
+ 'triggers',(SELECT json_agg(json_build_object('schema',n.nspname,'table',c.relname,'name',t.tgname,'definition',pg_get_triggerdef(t.oid),'enabled',t.tgenabled,'functionSchema',np.nspname,'functionName',p.proname,'functionArgs',pg_get_function_identity_arguments(p.oid),'functionDefinitionHash',md5(pg_get_functiondef(p.oid))) ORDER BY t.tgname) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid JOIN pg_namespace np ON np.oid=p.pronamespace WHERE n.nspname='auth' AND c.relname='users' AND NOT t.tgisinternal AND t.tgname IN ('on_auth_user_created','on_auth_user_email_updated')));
+ROLLBACK;`;
+
+function validateAuthTriggerBindings(source,current) {
+  const functions={on_auth_user_created:'handle_new_auth_user',on_auth_user_email_updated:'sync_auth_user_email'};
+  if (current?.totalUserTriggers!==2 || !Array.isArray(current.triggers) || current.triggers.length!==2 || new Set(current.triggers.map((t)=>t.name)).size!==2) fail('AUTH_TRIGGER_BINDING_MISMATCH');
+  const sourceTriggers=source.triggers.filter((t)=>t.schema==='auth');
+  if (sourceTriggers.length!==2) fail('AUTH_TRIGGER_BINDING_MISMATCH');
+  for (const trigger of current.triggers) {
+    const expected=sourceTriggers.find((t)=>t.name===trigger.name);
+    const sourceFunctions=source.functions.filter((f)=>f.name===functions[trigger.name] && f.args==='');
+    const event=trigger.name==='on_auth_user_created'?'INSERT':'UPDATE OF email';
+    const template=new RegExp(`^CREATE TRIGGER ${trigger.name} AFTER ${event} ON auth[.]users FOR EACH ROW EXECUTE FUNCTION (public[.])?${functions[trigger.name]}\\(\\)$`);
+    if (!expected || sourceFunctions.length!==1 || trigger.schema!=='auth' || trigger.table!=='users' || trigger.enabled!=='O' || expected.enabled!==trigger.enabled || expected.table!==trigger.table || expected.definition!==trigger.definition || !template.test(trigger.definition) || trigger.functionSchema!=='public' || trigger.functionName!==functions[trigger.name] || trigger.functionArgs!=='' || !/^[a-f0-9]{32}$/.test(trigger.functionDefinitionHash) || sourceFunctions[0].definitionHash!==trigger.functionDefinitionHash) fail('AUTH_TRIGGER_BINDING_MISMATCH');
+  }
+  return current.triggers;
+}
+
+function snapshotSql(token, body) { return `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET TRANSACTION SNAPSHOT '${token}'; ${body} ROLLBACK;`; }
+
+const CATALOG = `SELECT json_build_object(
+ 'managedSecurity', json_build_object(
+   'tables', (SELECT coalesce(json_agg(json_build_object('schema',n.nspname,'name',c.relname,'rls',c.relrowsecurity,'forceRls',c.relforcerowsecurity,'acl',c.relacl::text) ORDER BY n.nspname,c.relname),'[]'::json) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('auth','storage') AND c.relkind IN ('r','p')),
+   'policies', (SELECT coalesce(json_agg(json_build_object('schema',schemaname,'table',tablename,'name',policyname,'roles',roles,'command',cmd,'permissive',permissive,'usingHash',md5(coalesce(qual,'')),'checkHash',md5(coalesce(with_check,''))) ORDER BY schemaname,tablename,policyname),'[]'::json) FROM pg_policies WHERE schemaname IN ('auth','storage')),
+   'tableGrants', (SELECT coalesce(json_agg(json_build_object('schema',table_schema,'table',table_name,'grantee',grantee,'privilege',privilege_type,'grantable',is_grantable) ORDER BY table_schema,table_name,grantee,privilege_type),'[]'::json) FROM information_schema.role_table_grants WHERE table_schema IN ('auth','storage')),
+   'schemaGrants', (SELECT json_agg(json_build_object('schema',nspname,'acl',nspacl::text) ORDER BY nspname) FROM pg_namespace WHERE nspname IN ('auth','storage')),
+   'functionGrants', (SELECT coalesce(json_agg(json_build_object('schema',n.nspname,'name',p.proname,'args',pg_get_function_identity_arguments(p.oid),'acl',p.proacl::text) ORDER BY n.nspname,p.proname,p.oid),'[]'::json) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('auth','storage') AND p.prokind='f')),
+ 'unsafeRoleConfigCount', (SELECT count(*) FROM pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) AS x(setting) WHERE s.setdatabase=0 AND EXISTS(SELECT FROM pg_roles r WHERE r.oid=s.setrole AND r.rolname !~ '^pg_') AND (strpos(setting,chr(10))>0 OR strpos(setting,chr(13))>0 OR split_part(setting,'=',1) ~* '(password|token|secret|jwt|credential|claims|headers|conninfo|dsn|uri|url|private_key)' OR setting ~* '(postgres(ql)?://|Bearer[[:space:]]|eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+)' OR (position('.' in split_part(setting,'=',1))>0 AND split_part(setting,'=',1) !~ '^(pgaudit[.].+|pgrst[.](db_schemas|db_extra_search_path|db_pre_request|db_anon_role|db_plan_enabled|db_tx_end|db_prepared_statements|db_pool|db_pool_size|db_config|db_channel|db_channel_enabled|max_rows|server_timing_enabled))$'))),
+ 'foreignObjectCount', (SELECT count(*) FROM pg_foreign_server),
+ 'dataTables', (SELECT coalesce(json_agg(json_build_object('schema',n.nspname,'name',c.relname) ORDER BY n.nspname,c.relname),'[]'::json) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p') AND n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'),
+ 'publicTables', (SELECT coalesce(json_agg(json_build_object('schema','public','name',c.relname,'rls',c.relrowsecurity,'forceRls',c.relforcerowsecurity,'columns',(SELECT json_agg(json_build_object('name',a.attname,'type',format_type(a.atttypid,a.atttypmod),'notNull',a.attnotnull,'defaultHash',md5(pg_get_expr(d.adbin,d.adrelid))) ORDER BY a.attnum) FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped)) ORDER BY c.relname),'[]'::json) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p')),
+ 'functions', (SELECT coalesce(json_agg(json_build_object('name',p.proname,'args',pg_get_function_identity_arguments(p.oid),'definitionHash',md5(pg_get_functiondef(p.oid)),'acl',p.proacl::text) ORDER BY p.proname, p.oid),'[]'::json) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f'),
+ 'triggers', (SELECT coalesce(json_agg(json_build_object('schema',n.nspname,'table',c.relname,'name',t.tgname,'definition',pg_get_triggerdef(t.oid),'enabled',t.tgenabled) ORDER BY n.nspname,c.relname,t.tgname),'[]'::json) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal AND (n.nspname='public' OR (n.nspname='auth' AND c.relname='users' AND t.tgname IN ('on_auth_user_created','on_auth_user_email_updated')))),
+ 'policies', (SELECT coalesce(json_agg(json_build_object('table',tablename,'name',policyname,'roles',roles,'command',cmd,'permissive',permissive,'usingHash',md5(coalesce(qual,'')),'checkHash',md5(coalesce(with_check,''))) ORDER BY tablename,policyname),'[]'::json) FROM pg_policies WHERE schemaname='public'),
+ 'tableGrants', (SELECT coalesce(json_agg(json_build_object('table',table_name,'grantee',grantee,'privilege',privilege_type,'grantable',is_grantable) ORDER BY table_name,grantee,privilege_type),'[]'::json) FROM information_schema.role_table_grants WHERE table_schema='public'),
+ 'constraints', (SELECT coalesce(json_agg(json_build_object('table',c.relname,'name',k.conname,'definition',pg_get_constraintdef(k.oid),'validated',k.convalidated) ORDER BY c.relname,k.conname),'[]'::json) FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'),
+ 'indexes', (SELECT coalesce(json_agg(json_build_object('table',tablename,'name',indexname,'definition',indexdef) ORDER BY tablename,indexname),'[]'::json) FROM pg_indexes WHERE schemaname='public'),
+ 'sequences', (SELECT coalesce(json_agg(json_build_object('name',sequencename,'type',data_type::text,'start',start_value,'min',min_value,'max',max_value,'increment',increment_by,'cycle',cycle,'cache',cache_size) ORDER BY sequencename),'[]'::json) FROM pg_sequences WHERE schemaname='public'),
+ 'authTables', (SELECT json_agg(c.relname ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='auth' AND c.relkind IN ('r','p')),
+ 'authUserColumns', (SELECT json_agg(json_build_object('name',column_name,'type',data_type,'nullable',is_nullable,'generated',is_generated,'generationExpression',generation_expression) ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema='auth' AND table_name='users'),
+ 'authIdentityColumns', (SELECT json_agg(json_build_object('name',column_name,'type',data_type,'nullable',is_nullable,'generated',is_generated,'generationExpression',generation_expression) ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema='auth' AND table_name='identities'),
+ 'extensions', (SELECT json_agg(json_build_object('name',extname,'version',extversion,'schema',n.nspname) ORDER BY extname) FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace),
+ 'managedMigrations', json_build_object('authMax',(SELECT max(version) FROM auth.schema_migrations),'storageMax',(SELECT max(id) FROM storage.migrations)),
+ 'schemaMigrations', (SELECT json_agg(version ORDER BY version) FROM supabase_migrations.schema_migrations)
+);`;
+
+async function validateRun(run) {
+  if (!run || !path.isAbsolute(run)) fail('ABSOLUTE_SECURE_RUN_REQUIRED');
+  const resolved = await realpath(run);
+  if (resolved !== path.resolve(run) || /onedrive/i.test(resolved)) fail('UNSAFE_BACKUP_LOCATION');
+  const protection = JSON.parse((await readFile(path.join(run, 'manifests', 'local-protection.json'), 'utf8')).replace(/^\uFEFF/, ''));
+  if (!protection.outsideOneDrive || protection.run?.path !== run || !protection.run?.inheritanceProtected || protection.run?.untrustedMutationAllowed !== false || protection.root?.untrustedMutationAllowed !== false || protection.parent?.untrustedMutationAllowed !== false) fail('ACL_EVIDENCE_REQUIRED');
+  if (!/^PASS\b/.test(protection.bitlocker || '')) fail('BITLOCKER_CHECKPOINT_REQUIRED');
+  if (!existsSync(CA)) fail('CA_ABSENT');
+  return resolved;
+}
+
+async function verifyLocalProtection(run) {
+  const child = spawn('powershell.exe', ['-NoProfile','-ExecutionPolicy','Bypass','-File',path.join(SOURCES,'verify-local-protection.ps1'),'-Run',run], { shell:false, windowsHide:true, env:childEnvironment(), stdio:['ignore','pipe','pipe'] });
+  const chunks = [];
+  child.stdout.on('data', (chunk) => chunks.push(chunk));
+  child.stderr.on('data', () => {});
+  const code = await new Promise((resolve,reject) => { child.on('error', () => reject(new Error('LOCAL_PROTECTION_CHECK_UNAVAILABLE'))); child.on('close',resolve); });
+  if (code !== 0) fail('LOCAL_PROTECTION_CHECK_FAILED');
+  let evidence;
+  try { evidence=JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/,'')); } catch { fail('LOCAL_PROTECTION_CHECK_INVALID'); }
+  if (!['parentAcl','backupAcl','outsideOneDrive','reparsePoints','bitlocker'].every((key) => evidence[key]==='PASS') || !['FRESH_PASS','CHECKPOINT_PASS'].includes(evidence.bitlockerEvidence)) fail('LOCAL_PROTECTION_CHECK_FAILED');
+  return evidence;
+}
+
+function extraDataTables(catalog, config) {
+  const excluded = config.data.split('|').map((value) => new RegExp(`^${value.replaceAll('.', '\\.').replaceAll('*','.*')}$`));
+  return catalog.dataTables.filter(({schema,name}) => !excluded.some((pattern)=>pattern.test(schema)) && schema !== 'public' && schema !== 'auth' && !(schema==='storage' && ['buckets','objects','migrations'].includes(name)) && !(schema==='supabase_functions' && name==='migrations'));
+}
+
+async function validateSqlStructure(file, name) {
+  // No data payload is printed. Full SQL parse/constraints are validated by the required restore gate.
+  const size=(await stat(file)).size;
+  if (!size) fail('EMPTY_DATABASE_BACKUP');
+  const text=await readFile(file,'utf8');
+  if (!/;\s*$/.test(text) || text.includes('\0') || (name !== 'schema.sql' && !/RESET ALL;\s*$/.test(text))) fail('DATABASE_SQL_STRUCTURE_INVALID');
+  if (name==='schema.sql' && !/CREATE (?:TABLE|FUNCTION|SCHEMA|TYPE)/.test(text)) fail('DATABASE_SCHEMA_STRUCTURE_INVALID');
+  if (name==='data.sql' && (!/SET session_replication_role = replica;/.test(text) || !/COPY "auth"\."users"/.test(text) || !/COPY "auth"\."identities"/.test(text))) fail('DATABASE_AUTH_STRUCTURE_INVALID');
+  return size;
+}
+
+async function hashFile(file) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  if (args.some((v) => !['--run', '--probe-only', '--backup', '--diagnose-surfaces', '--diagnose-auth-bindings'].includes(v) && v !== args[args.indexOf('--run') + 1])) fail('INVALID_ARGUMENT');
+  stage = 'CREDENTIAL_VALIDATION';
+  console.log(`PRODUCTION_DB_URL: ${process.env.PRODUCTION_DB_URL ? 'PRESENT' : 'ABSENT'}`);
+  const values = parseCredential();
+  if (process.env.PGSSLMODE !== 'verify-full' || !process.env.PGSSLROOTCERT || path.resolve(process.env.PGSSLROOTCERT)!==path.resolve(CA) || !process.env.NODE_EXTRA_CA_CERTS) fail('TLS_ENVIRONMENT_CHECK_FAILED');
+  stage = 'SECURE_RUN_VALIDATION';
+  const run = await validateRun(args[args.indexOf('--run') + 1]);
+  if (args.includes('--diagnose-auth-bindings')) {
+    if (args.includes('--backup') || args.includes('--probe-only') || args.includes('--diagnose-surfaces')) fail('DIAGNOSTIC_MODE_EXCLUSIVE');
+    stage='READONLY_AUTH_TRIGGER_BINDINGS';
+    await verifyLocalProtection(run);
+    await assertLocalDocker();
+    const sourceBytes=await readFile(path.join(run,'manifests','source-catalog.json'));
+    const source=JSON.parse(sourceBytes.toString('utf8'));
+    const observed=await query(run,values,AUTH_TRIGGER_BINDING_SQL);
+    const triggers=validateAuthTriggerBindings(source,observed);
+    const supplement={timestamp:new Date().toISOString(),sourceProjectRef:PROD,sourceCatalogSha256:sha(sourceBytes),triggerCount:2,triggers};
+    await writeFile(path.join(run,'manifests','auth-trigger-bindings.json'),JSON.stringify(supplement,null,2),{flag:'wx'});
+    console.log(JSON.stringify({authTriggerBindings:'PASS',triggerCount:2,functionBindings:'PASS',sourceSnapshotMatch:'PASS',supplement:'auth-trigger-bindings.json'}));
+    return;
+  }
+  if (args.includes('--diagnose-surfaces')) {
+    if (args.includes('--backup') || args.includes('--probe-only')) fail('DIAGNOSTIC_MODE_EXCLUSIVE');
+    stage='READONLY_SURFACE_COUNTS';
+    await assertLocalDocker();
+    const catalog=await query(run,values,`BEGIN READ ONLY; ${CATALOG} ROLLBACK;`);
+    if (![catalog.unsafeRoleConfigCount,catalog.foreignObjectCount].every((v)=>Number.isSafeInteger(v)&&v>=0)) fail('SURFACE_COUNT_INVALID');
+    const config=await sourceConfig();
+    const unsafe=CATALOG.match(/'unsafeRoleConfigCount', \(SELECT count\(\*\) FROM pg_db_role_setting s CROSS JOIN LATERAL unnest\(s\.setconfig\) AS x\(setting\) WHERE ([\s\S]*?)\),\n 'foreignObjectCount'/)?.[1];
+    if (!unsafe) fail('SURFACE_PREDICATE_UNAVAILABLE');
+    const categories=await query(run,values,`BEGIN READ ONLY;
+      WITH settings AS (SELECT s.setdatabase, s.setrole=0 AS role_zero, r.oid IS NULL AS missing_role, r.rolname ~ '^pg_' AS pg_role, r.rolname ~ '^(${config.roles})$' AS reserved,
+        split_part(setting,'=',1) ~ '^(${config.configs})$' AS reactivated,
+        strpos(setting,chr(10))>0 OR strpos(setting,chr(13))>0 AS multiline,
+        split_part(setting,'=',1) ~* '(password|token|secret|jwt|credential|claims|headers|conninfo|dsn|uri|url|private_key)' AS sensitive_key,
+        setting ~* '(postgres(ql)?://|Bearer[[:space:]]|eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+)' AS value_pattern,
+        (${unsafe}) AS unsafe
+        FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid=s.setrole CROSS JOIN LATERAL unnest(s.setconfig) AS x(setting))
+      SELECT json_build_object(
+       'unsafeRoleConfigCount',${catalog.unsafeRoleConfigCount}, 'foreignObjectCount',${catalog.foreignObjectCount},
+       'unsafeDatabaseSpecific',count(*) FILTER(WHERE unsafe AND setdatabase<>0),
+       'unsafeRoleZero',count(*) FILTER(WHERE unsafe AND role_zero),
+       'unsafeMissingRole',count(*) FILTER(WHERE unsafe AND missing_role),
+       'unsafePgRole',count(*) FILTER(WHERE unsafe AND setdatabase=0 AND pg_role),
+       'unsafeSuppressedReservedSingleLine',count(*) FILTER(WHERE unsafe AND setdatabase=0 AND NOT pg_role AND reserved AND NOT reactivated AND NOT multiline),
+       'unsafeExported',count(*) FILTER(WHERE unsafe AND setdatabase=0 AND NOT pg_role AND (NOT reserved OR reactivated)),
+       'exportedSensitiveKey',count(*) FILTER(WHERE unsafe AND setdatabase=0 AND NOT pg_role AND (NOT reserved OR reactivated) AND sensitive_key),
+       'exportedValuePattern',count(*) FILTER(WHERE unsafe AND setdatabase=0 AND NOT pg_role AND (NOT reserved OR reactivated) AND value_pattern),
+       'exportedCustomUnreviewed',count(*) FILTER(WHERE unsafe AND setdatabase=0 AND NOT pg_role AND (NOT reserved OR reactivated) AND NOT sensitive_key AND NOT value_pattern),
+       'roleConfigsMultiline',count(*) FILTER(WHERE setdatabase=0 AND NOT pg_role AND multiline)) FROM settings;
+      ROLLBACK;`);
+    if (!Object.values(categories).every((v)=>Number.isSafeInteger(v)&&v>=0)) fail('SURFACE_CATEGORY_INVALID');
+    console.log(JSON.stringify(categories));
+    return;
+  }
+  if (args.includes('--backup') === args.includes('--probe-only')) fail('CHOOSE_PROBE_ONLY_OR_BACKUP');
+  stage = 'FRESH_LOCAL_PROTECTION';
+  const protection = await verifyLocalProtection(run);
+  if (args.includes('--backup')) for (const name of ['roles.sql','schema.sql','data.sql']) if (existsSync(path.join(run,'database',name))) fail('BACKUP_FILE_ALREADY_EXISTS');
+  stage = 'SOURCE_VALIDATION';
+  const config = await sourceConfig();
+  const localVersions = migrationVersionsFromFiles(await readdir(path.join(HERE,'..','supabase','migrations')));
+  stage = 'LOCAL_DOCKER_VALIDATION';
+  await assertLocalDocker();
+  stage = 'CLIENT_VERSION';
+  const versionOp = docker(['run', '--rm', '--network', 'none', `${IMAGE}@${DIGEST}`, 'pg_dump', '--version']);
+  versionOp.child.stdin.end();
+  const client = (await versionOp.done).trim();
+  if (!/^pg_dump \(PostgreSQL\) 17\./.test(client)) fail('POSTGRES_CLIENT_MISMATCH');
+  stage = 'READONLY_PROBE';
+  const probe = await query(run, values, PROBE, { probe:true });
+  validateProbe(probe, localVersions);
+  stage = 'PROBE_EVIDENCE';
+  const evidence = { timestamp:new Date().toISOString(), sourceProjectRef:PROD, database:'postgres', postgresServerVersion:probe.server, postgresClientVersion:client, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, pending:PENDING_VERSIONS, dockerImage:IMAGE, dockerDigest:DIGEST, authBackupStrategy:STRATEGY, recoveryGap:GAP, localProtection:protection };
+  await writeFile(path.join(run,'manifests',`database-probe-${Date.now()}.json`), JSON.stringify(evidence,null,2), {flag:'wx'});
+  console.log(JSON.stringify({ productionTarget:'PASS', qaExcluded:'PASS', connectionMode:'SESSION_POOLER', clientTlsVerifyFull:'PASS', postgresClient:client, postgresServer:probe.server, migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, pending:PENDING_VERSIONS, parentAcl:'PASS', backupAcl:'PASS', bitlocker:'PASS', bitlockerEvidence:protection.bitlockerEvidence }));
+  if (args.includes('--probe-only')) return;
+  for (const name of ['roles.sql', 'schema.sql', 'data.sql']) if (existsSync(path.join(run, 'database', name))) fail('BACKUP_FILE_ALREADY_EXISTS');
+  stage = 'EXPORT_SNAPSHOT';
+  const keeper = await snapshot(run, values);
+  try {
+    stage = 'SOURCE_CATALOG';
+    const catalog = await query(run, values, snapshotSql(keeper.token, CATALOG));
+    if (!exactVersions(catalog.schemaMigrations, APPLIED_VERSIONS)) fail('MIGRATION_STATE_CHANGED_AFTER_PROBE');
+    if (catalog.unsafeRoleConfigCount !== 0 || catalog.foreignObjectCount !== 0) fail('SOURCE_SECRET_SURFACE_REVIEW_REQUIRED');
+    const extraTables=extraDataTables(catalog,config);
+    for (const {schema,name} of extraTables) if (![schema,name].every((n)=>/^[a-z_][a-z0-9_]*$/.test(n))) fail('UNSUPPORTED_EXTRA_CATALOG_IDENTIFIER');
+    if (extraTables.length) {
+      const check = await query(run, values, snapshotSql(keeper.token, `SELECT json_build_object('nonempty',${extraTables.map(({schema,name})=>`CASE WHEN EXISTS(SELECT FROM "${schema}"."${name}" LIMIT 1) THEN 1 ELSE 0 END`).join('+')});`));
+      if (check.nonempty !== 0) fail('UNREVIEWED_AUXILIARY_DATA_PRESENT');
+    }
+    const projection = authProjection(catalog.authUserColumns);
+    const identityProjection = authProjection(catalog.authIdentityColumns,'identities');
+    // All Auth tables are excluded from generic data dump. Only the reviewed two projections follow.
+    const authExcludes = catalog.authTables;
+    if (!catalog.authTables.includes('users') || !catalog.authTables.includes('identities')) fail('ACTION_REQUIRED: AUTH_BACKUP_STRATEGY');
+    for (const n of authExcludes) if (!/^[a-z_][a-z0-9_]*$/.test(n)) fail('UNSUPPORTED_AUTH_IDENTIFIER');
+    const reduction={strategy:STRATEGY,recoveryGap:GAP,scrubbedAuthUserColumns:projection.scrubbed,excludedAuthTables:authExcludes.filter((n)=>!['users','identities'].includes(n)),jsonPolicy:AUTH_JSON_POLICY,supplementaryAuthUsers:'Explicit COPY SELECT projection, same exported snapshot, temporary token columns blanked and JSON allowlist',supplementaryAuthIdentities:'Explicit COPY SELECT projection, same exported snapshot, JSON identity allowlist',excludedGeneratedColumns:{users:catalog.authUserColumns.filter((c)=>c.generated==='ALWAYS').map((c)=>c.name),identities:catalog.authIdentityColumns.filter((c)=>c.generated==='ALWAYS').map((c)=>c.name)}};
+    // Exact exclusions and transformations are durable and reviewable before the first dump.
+    await writeFile(path.join(run,'manifests','auth-reduction.json'), JSON.stringify(reduction,null,2), {flag:'wx'});
+    console.log(JSON.stringify({authBackupStrategy:STRATEGY,excludedAuthTables:reduction.excludedAuthTables,scrubbedAuthUserColumns:projection.scrubbed,jsonPolicy:AUTH_JSON_POLICY,recoveryGap:GAP}));
+    const names = [...catalog.publicTables.map((t) => ['public', t.name]), ['auth', 'users'], ['auth', 'identities'], ['storage', 'buckets'], ['storage', 'objects']];
+    for (const [,name] of names) if (!/^[a-z_][a-z0-9_]*$/.test(name)) fail('UNSUPPORTED_CATALOG_IDENTIFIER');
+    const countsQuery = `SELECT json_build_object(${names.flatMap(([s,n]) => [`'${s}.${n}'`, `(SELECT count(*) FROM "${s}"."${n}")`]).join(',')});`;
+    const counts = await query(run, values, snapshotSql(keeper.token, countsQuery));
+    await writeFile(path.join(run, 'manifests', 'source-catalog.json'), JSON.stringify(catalog, null, 2), { flag: 'wx' });
+    await writeFile(path.join(run, 'manifests', 'source-counts.json'), JSON.stringify(counts, null, 2), { flag: 'wx' });
+    const files = [];
+    for (const [name, script, extra] of [
+      ['roles.sql','dump_role.sh',{ RESERVED_ROLES:config.roles, ALLOWED_CONFIGS:config.configs, EXTRA_SED:'/^--/d' }],
+      ['schema.sql','dump_schema.sh',{ EXCLUDED_SCHEMAS:config.schema, EXTRA_FLAGS:`--snapshot=${keeper.token}`, EXTRA_SED:'/^--/d' }],
+      ['data.sql','dump_data.sh',{ EXCLUDED_SCHEMAS:config.data, INCLUDED_SCHEMAS:'*', EXTRA_FLAGS:[`--snapshot=${keeper.token}`, ...authExcludes.map((n) => `--exclude-table=auth.${n}`)].join(' ') }],
+    ]) {
+      stage = `DUMP_${name.replace('.sql','').toUpperCase()}`;
+      const op = connection(run, { ...values, ...extra }, ['bash', '-c', 'set -euo pipefail; test ! -e "$2"; bash "$1" > "$2"', 'dump', `/official/${script}`, `/backup/${name}`], { backup:true });
+      op.child.stdin.end();
+      await op.done;
+      if (name === 'data.sql') {
+        await appendReducedAuth(run, values, keeper.token, projection,'users');
+        await appendReducedAuth(run, values, keeper.token, identityProjection,'identities');
+      }
+      const file = path.join(run, 'database', name);
+      const size = await validateSqlStructure(file,name);
+      files.push({ filename:name, size, sha256:await hashFile(file) });
+      console.log(`${name}: PASS (nonempty, exit 0, SHA-256 computed)`);
+    }
+    // Exactly the user-approved manifest field set; private supporting evidence is separate.
+    const manifest = { timestamp:evidence.timestamp, sourceProjectRef:PROD, postgresServerVersion:probe.server, postgresClientVersion:client, migrationCount:EXPECTED_COUNT, migrationMax:EXPECTED_MAX, authBackupStrategy:STRATEGY, recoveryGap:GAP, dockerImage:IMAGE, dockerDigest:DIGEST, tlsMode:'verify-full', connectionMode:'SESSION_POOLER', files };
     await writeFile(path.join(run, 'manifests', 'database-backup-manifest.json'), JSON.stringify(manifest, null, 2), { flag:'wx' });
     console.log(JSON.stringify({ counts: { authUsers:counts['auth.users'], profiles:counts['public.usuarios'], patients:counts['public.pacientes'], appointments:counts['public.agendamentos'], attendances:counts['public.atendimentos'], budgets:counts['public.orcamentos'], payments:counts['public.pagamentos'], storageObjects:counts['storage.objects'] }, databaseBackup:'PASS', databaseIntegrity:'PASS', strategy:STRATEGY, recoveryGap:GAP }));
   } finally { await keeper.close(); }

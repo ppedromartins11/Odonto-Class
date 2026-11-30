@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { EXPECTED_COUNT, EXPECTED_MAX } from '../scripts/recovery/production-baseline.mjs';
 import { validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
 
 function manifest() {
   return {
     sourceProjectRef: 'sqouddqzpmkofenyufuj', authBackupStrategy: 'REDUCED AUTH BACKUP',
-    migrationMax: '0031', migrationCount: 31, tlsMode: 'verify-full', connectionMode: 'SESSION_POOLER',
+    migrationMax: EXPECTED_MAX, migrationCount: EXPECTED_COUNT, tlsMode: 'verify-full', connectionMode: 'SESSION_POOLER',
     files: ['roles.sql', 'schema.sql', 'data.sql'].map((filename) => ({ filename, size: 1, sha256: 'a'.repeat(64) })),
   };
 }
@@ -15,7 +16,7 @@ test('restore accepts only the approved target, reduced strategy, TLS, connectio
   assert.doesNotThrow(() => validateBackupManifest(manifest()));
   for (const [key, value] of [
     ['sourceProjectRef', 'zxvpyxvhymuibaxgxetf'], ['authBackupStrategy', 'FULL AUTH BACKUP'],
-    ['tlsMode', 'require'], ['connectionMode', 'UNKNOWN'], ['migrationCount', 32], ['migrationMax', '0032'],
+    ['tlsMode', 'require'], ['connectionMode', 'UNKNOWN'], ['migrationCount', 31], ['migrationMax', '0031'],
   ]) assert.throws(() => validateBackupManifest({ ...manifest(), [key]: value }), /DATABASE_BACKUP_GATE_MISMATCH/);
 });
 
