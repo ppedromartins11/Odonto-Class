@@ -7,7 +7,7 @@ const TONE_CLASSES: Record<Tone, string> = {
   success: "bg-green-100 text-green-700",
   warning: "bg-amber-100 text-amber-700",
   danger: "bg-red-100 text-destructive",
-  info: "bg-accent text-accent-foreground",
+  info: "bg-info-background text-info",
 };
 
 type Props = HTMLAttributes<HTMLSpanElement> & {

@@ -1,39 +1,42 @@
 @import "tailwindcss";
 
 /*
- * Tokens de design extraidos do protototipo Figma Make (src/styles/theme.css)
- * para preservar identidade visual: cores, radius, tipografia base.
+ * Identidade Odonto Class v1: verde-petroleo institucional e neutros claros.
+ * Cores semanticas de alerta e informacao independentes da marca.
  * Modo escuro do prototipo NAO foi portado - nao e requisito do MVP
  * (decisao registrada em docs/DECISIONS.md).
  */
 @theme {
-  --color-background: #F8FAFC;
-  --color-foreground: #0F172A;
+  --color-background: #F5F8F7;
+  --color-foreground: #0C2530;
   --color-card: #FFFFFF;
-  --color-card-foreground: #0F172A;
+  --color-card-foreground: #0C2530;
   --color-popover: #FFFFFF;
-  --color-popover-foreground: #0F172A;
-  --color-primary: #2563EB;
+  --color-popover-foreground: #0C2530;
+  --color-primary: #116369;
   --color-primary-foreground: #FFFFFF;
-  --color-secondary: #F1F5F9;
-  --color-secondary-foreground: #0F172A;
-  --color-muted: #F1F5F9;
-  --color-muted-foreground: #64748B;
-  --color-accent: #EFF6FF;
-  --color-accent-foreground: #1D4ED8;
-  --color-destructive: #EF4444;
+  --color-secondary: #EDF3F2;
+  --color-secondary-foreground: #0C2530;
+  --color-muted: #EDF3F2;
+  --color-muted-foreground: #52676B;
+  --color-accent: #E2F0EF;
+  --color-accent-foreground: #116369;
+  --color-destructive: #B91C1C;
   --color-destructive-foreground: #FFFFFF;
-  --color-border: #E2E8F0;
-  --color-input-background: #F8FAFC;
-  --color-ring: #2563EB;
+  --color-border: #DCE5E3;
+  --color-input-background: #F5F8F7;
+  --color-input-border: #75878A;
+  --color-info: #1D4ED8;
+  --color-info-background: #EFF6FF;
+  --color-ring: #116369;
 
   --color-sidebar: #FFFFFF;
-  --color-sidebar-foreground: #0F172A;
-  --color-sidebar-primary: #2563EB;
+  --color-sidebar-foreground: #0C2530;
+  --color-sidebar-primary: #116369;
   --color-sidebar-primary-foreground: #FFFFFF;
-  --color-sidebar-accent: #EFF6FF;
-  --color-sidebar-accent-foreground: #1D4ED8;
-  --color-sidebar-border: #E2E8F0;
+  --color-sidebar-accent: #E2F0EF;
+  --color-sidebar-accent-foreground: #116369;
+  --color-sidebar-border: #DCE5E3;
 
   --radius-sm: 0.125rem;
   --radius-md: 0.375rem;
@@ -50,7 +53,7 @@
 
   html {
     font-size: 16px;
-    scroll-padding-top: 1rem;
+    scroll-padding-top: 4.5rem;
   }
 
   body {
@@ -59,12 +62,12 @@
   }
 
   h1 {
-    @apply text-2xl font-medium;
+    @apply text-2xl font-semibold;
     line-height: 1.4;
   }
 
   h2 {
-    @apply text-xl font-medium;
+    @apply text-xl font-semibold;
     line-height: 1.4;
   }
 
@@ -87,7 +90,7 @@
   input,
   textarea,
   select {
-    @apply text-sm font-normal;
+    @apply text-base sm:text-sm font-normal;
     line-height: 1.5;
   }
 
@@ -139,4 +142,135 @@
 
 .skip-link:focus {
   transform: translateY(0);
+}
+
+.app-shell {
+  --sidebar-width: 16rem;
+}
+
+.app-shell[data-sidebar-collapsed="true"] {
+  --sidebar-width: 4.5rem;
+}
+
+@media (min-width: 48rem) {
+  .app-shell__sidebar {
+    width: var(--sidebar-width);
+    transition: width 240ms ease;
+  }
+
+  .app-shell__header {
+    left: var(--sidebar-width);
+    transition: left 240ms ease;
+  }
+
+  .app-shell__main {
+    margin-left: var(--sidebar-width);
+    min-width: 0;
+    transition: margin-left 240ms ease;
+  }
+
+  .sidebar-brand__text,
+  .sidebar-link__label {
+    max-width: 12rem;
+    transition: opacity 160ms ease, max-width 240ms ease;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-brand__text,
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-link__label {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-brand__link {
+    justify-content: center;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-group__toggle {
+    display: none;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-group__items {
+    max-height: none;
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-link {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-group {
+    margin-bottom: 0.75rem;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-group + .sidebar-group {
+    border-top: 1px solid var(--color-sidebar-border);
+    padding-top: 0.75rem;
+  }
+}
+
+.sidebar-group__items {
+  display: grid;
+  max-height: 40rem;
+  opacity: 0;
+  visibility: hidden;
+  transition: max-height 240ms ease, opacity 180ms ease, visibility 180ms ease;
+}
+
+.sidebar-group__items--open {
+  opacity: 1;
+  visibility: visible;
+}
+
+.sidebar-group__items:not(.sidebar-group__items--open) {
+  max-height: 0;
+  overflow: hidden;
+}
+
+.sidebar-drawer {
+  pointer-events: none;
+}
+
+.sidebar-drawer--open {
+  pointer-events: auto;
+}
+
+.sidebar-drawer__overlay {
+  opacity: 0;
+  transition: opacity 240ms ease;
+}
+
+.sidebar-drawer--open .sidebar-drawer__overlay {
+  opacity: 1;
+}
+
+.sidebar-drawer__panel {
+  transform: translateX(-100%);
+  transition: transform 240ms ease;
+}
+
+.sidebar-drawer--open .sidebar-drawer__panel {
+  transform: translateX(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell__sidebar,
+  .app-shell__header,
+  .app-shell__main,
+  .sidebar-brand__text,
+  .sidebar-link__label,
+  .sidebar-group__items,
+  .sidebar-drawer__overlay,
+  .sidebar-drawer__panel {
+    transition-duration: 0.01ms;
+  }
+}
+
+/* Distinguish native field outlines from decorative dividers. */
+@layer base {
+  .app-shell :where(input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    border-color: var(--color-input-border);
+  }
 }

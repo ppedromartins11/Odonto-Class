@@ -29,18 +29,20 @@ export function Header({
   const pathname = usePathname();
 
   return (
-    <header className="fixed left-0 right-0 top-0 z-20 flex h-14 items-center gap-2 border-b border-border bg-card/95 px-3 shadow-sm backdrop-blur sm:gap-3 md:left-56 md:px-6">
+    <header className="app-shell__header fixed left-0 right-0 top-0 z-20 flex h-14 items-center gap-2 border-b border-border bg-card/95 px-3 shadow-sm backdrop-blur sm:gap-3 md:px-6">
       <button
         type="button"
+        id="mobile-menu-trigger"
         aria-label="Abrir menu de módulos"
         aria-controls="mobile-navigation-panel"
         aria-expanded={menuOpen}
+        aria-haspopup="dialog"
         onClick={() => onMenuOpenChange(true)}
-        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-border text-foreground hover:bg-secondary md:hidden"
+        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border text-foreground hover:bg-secondary md:hidden"
       >
         <Menu aria-hidden="true" className="h-5 w-5" />
       </button>
-      <Link href="/pacientes" aria-label="Buscar paciente" className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-secondary hover:text-foreground sm:hidden">
+      <Link href="/pacientes" aria-label="Buscar paciente" className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-secondary hover:text-foreground sm:hidden">
         <Search className="h-4 w-4" />
       </Link>
       <form action="/pacientes" className="relative hidden w-full max-w-md sm:block">
@@ -51,14 +53,14 @@ export function Header({
           maxLength={100}
           placeholder="Buscar paciente por nome ou telefone"
           aria-label="Buscar paciente por nome ou telefone"
-          className="h-9 w-full rounded-md border border-border bg-secondary/70 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:bg-card"
+          className="h-9 w-full rounded-md border border-input-border bg-secondary/70 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:bg-card"
         />
       </form>
 
       <div className="ml-auto flex items-center gap-2">
         {usuario.perfil === "administrador" || usuario.perfil === "recepcao" ? (
-          <Link href="/agenda/novo" aria-label="Novo agendamento" className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-sm text-primary-foreground hover:bg-primary/90 sm:px-3">
-            <Plus className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Novo agendamento</span><span className="sm:hidden">Novo</span>
+          <Link href="/agenda/novo" aria-label="Novo agendamento" className="flex min-h-11 items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-sm text-primary-foreground hover:bg-primary/90 sm:px-3">
+            <Plus className="h-3.5 w-3.5" /> <span className="hidden sm:inline">Novo agendamento</span><span className="sm:hidden">Agendar</span>
           </Link>
         ) : null}
 
