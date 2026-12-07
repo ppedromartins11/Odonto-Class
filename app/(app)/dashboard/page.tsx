@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { AlertTriangle, ArrowRight, CalendarDays, CheckSquare, Clock3, DollarSign, RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
+import { QuickActions, dashboardActions } from "@/components/ui/QuickActions";
 import { requireUser } from "@/lib/auth/session";
 import { addDays, formatClinicDate, formatClinicTime, todayInClinic } from "@/lib/agenda/dates";
 import { listActiveProfessionals, listAgenda } from "@/lib/agenda/queries";
@@ -47,7 +48,7 @@ function MetricCard({ label, value, description, icon: Icon, tone = "text-primar
 }
 
 function EmptyState({ children }: { children: React.ReactNode }) {
-  return <p className="px-1 py-6 text-sm text-muted-foreground">{children}</p>;
+  return <p className="px-4 py-6 text-sm text-muted-foreground sm:px-5">{children}</p>;
 }
 
 async function loadDashboardStockSummary(enabled: boolean) {
@@ -111,8 +112,11 @@ export default async function DashboardPage() {
     <div className="mx-auto max-w-7xl space-y-5">
       <header>
         <h1 className="text-2xl font-semibold tracking-tight text-foreground">{greetingForNow()}, {firstName}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Acompanhe a rotina da clínica hoje.</p>
+        <p className="mt-1 text-sm text-muted-foreground">{user.perfil === "dentista" ? "Acompanhe sua agenda e os atendimentos de hoje." : "Organize os atendimentos e as pendências da clínica."}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{formatClinicDate(today, { weekday: "long", day: "2-digit", month: "long" })}</p>
       </header>
+
+      <QuickActions title="O que você precisa fazer?" description="Acesse as atividades mais frequentes do seu perfil." actions={dashboardActions(user.perfil)} headingId="dashboard-quick-actions" />
 
       <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Resumo operacional">
         <MetricCard label="Consultas hoje" value={todayAppointments.length} description="Agendamentos do dia" icon={CalendarDays} />
@@ -124,7 +128,7 @@ export default async function DashboardPage() {
       <section className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(19rem,1fr)]">
         <div className="space-y-5">
           <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="today-appointments-title">
-            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-5 sm:py-4">
               <div>
                 <h2 id="today-appointments-title" className="font-medium text-foreground">Agenda de hoje</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">{formatClinicDate(today, { weekday: "long", day: "2-digit", month: "long" })}</p>
@@ -133,7 +137,7 @@ export default async function DashboardPage() {
             </div>
             {todayAppointments.length === 0 ? (
               <div className="px-5 py-6">
-                <EmptyState>Nenhuma consulta agendada para hoje.</EmptyState>
+                <EmptyState>{canManageAppointments ? "Nenhuma consulta agendada para hoje. Use o botão abaixo para adicionar um horário." : "Nenhum atendimento agendado para você hoje. Consulte a agenda para acompanhar outros dias."}</EmptyState>
                 {canManageAppointments && <Link href={`/agenda/novo?data=${today}`} className="inline-flex min-h-11 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90">Novo agendamento</Link>}
               </div>
             ) : (
@@ -143,7 +147,7 @@ export default async function DashboardPage() {
                   return (
                     <article key={appointment.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3.5">
                       <p className="w-24 text-sm font-semibold tabular-nums text-foreground">{formatClinicTime(appointment.inicio)}</p>
-                      <div className="min-w-[12rem] flex-1">
+                      <div className="min-w-0 flex-1 basis-40 break-words">
                         <Link href={`/pacientes/${appointment.paciente_id}`} className="font-medium text-foreground hover:text-primary">{appointment.paciente_nome}</Link>
                         <p className="mt-0.5 text-xs text-muted-foreground">{appointment.profissional_nome}{appointment.observacoes_administrativas ? ` · ${appointment.observacoes_administrativas}` : ""}</p>
                       </div>
@@ -156,14 +160,14 @@ export default async function DashboardPage() {
           </section>
 
           <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="pending-tasks-title">
-            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-5 sm:py-4">
               <div>
                 <h2 id="pending-tasks-title" className="font-medium text-foreground">Tarefas pendentes</h2>
                 <p className="mt-0.5 text-xs text-muted-foreground">Pendências operacionais mais próximas</p>
               </div>
               <Link href="/tarefas" className="inline-flex min-h-11 shrink-0 items-center gap-1 text-sm font-medium text-primary hover:underline">Ver todas <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" /></Link>
             </div>
-            {pendingTasks.length === 0 ? <EmptyState>Nenhuma tarefa pendente.</EmptyState> : (
+            {pendingTasks.length === 0 ? <EmptyState>Nenhuma tarefa pendente. As próximas atividades aparecerão aqui.</EmptyState> : (
               <div className="divide-y divide-border">
                 {pendingTasks.map((task) => {
                   const status = TASK_STATUS[task.status];
@@ -186,7 +190,7 @@ export default async function DashboardPage() {
         <div className="space-y-5">
           {financialSummary && (
             <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="financial-summary-title">
-              <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-5 sm:py-4">
                 <div className="flex items-center gap-2"><DollarSign aria-hidden="true" className="h-4 w-4 text-emerald-600" /><h2 id="financial-summary-title" className="font-medium text-foreground">Financeiro</h2></div>
                 <Link href="/financeiro" className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-primary hover:underline">Ver pagamentos</Link>
               </div>
@@ -203,8 +207,8 @@ export default async function DashboardPage() {
           )}
 
           <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="returns-title">
-            <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4"><h2 id="returns-title" className="font-medium text-foreground">Retornos</h2><Link href="/retornos" className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-primary hover:underline">Ver retornos</Link></div>
-            {relevantReturns.length === 0 ? <EmptyState>Nenhum retorno pendente.</EmptyState> : (
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-5 sm:py-4"><h2 id="returns-title" className="font-medium text-foreground">Retornos</h2><Link href="/retornos" className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-primary hover:underline">Ver retornos</Link></div>
+            {relevantReturns.length === 0 ? <EmptyState>Nenhum retorno pendente. Acompanhe os próximos retornos pelo módulo de Retornos.</EmptyState> : (
               <div className="divide-y divide-border">
                 {relevantReturns.map((item) => {
                   const status = RETURN_STATUS[item.status];
