@@ -19,13 +19,5 @@ export default async function AppLayout({
   const usuario = await requireUser();
   if (usuario.perfil === "administrador") await requireAdminAal2("/dashboard");
 
-  return (
-    <>
-      <a href="#main-content" className="skip-link">Pular para o conteúdo principal</a>
-      <AppNavigation usuario={usuario} />
-      <main id="main-content" tabIndex={-1} className="min-h-dvh bg-background pt-14 outline-none md:ml-56">
-        <div className="p-3 sm:p-6">{children}</div>
-      </main>
-    </>
-  );
+  return <AppNavigation usuario={usuario}>{children}</AppNavigation>;
 }
