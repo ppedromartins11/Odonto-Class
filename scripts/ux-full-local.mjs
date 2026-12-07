@@ -37,7 +37,9 @@ function command(exe, args, env = localEnv, stdio = "pipe") {
 }
 
 async function main() {
-  if (process.argv.slice(2).join(" ") !== "--github-hosted-disposable" ||
+  const mode = process.argv.slice(2).join(" ");
+  const integrationOnly = mode === "--github-hosted-disposable --integration";
+  if ((mode !== "--github-hosted-disposable" && !integrationOnly) ||
       process.env.GITHUB_ACTIONS !== "true" ||
       process.env.RUNNER_ENVIRONMENT !== "github-hosted" || !process.env.RUNNER_TEMP)
     throw new Error("DISPOSABLE_GITHUB_RUNNER_REQUIRED");
@@ -49,7 +51,7 @@ async function main() {
   let startAttempted = false;
   try {
     // Generated TOML belongs only to this temporary workdir.
-    for (const name of [".env", ".env.local", ".env.production", ".env.production.local", ".env.test.local"]) {
+    for (const name of [".env", ".env.local", ".env.production", ".env.production.local", ".env.test", ".env.test.local", ".env.development", ".env.development.local"]) {
       try { await readFile(join(root, name)); throw new Error("UNEXPECTED_ENV_FILE"); }
       catch (error) { if (error.code !== "ENOENT") throw error; }
     }
@@ -113,6 +115,29 @@ async function main() {
     await login.auth.signOut();
     console.log("LOCAL_BOOTSTRAP_PASS");
     await db.end(); db = undefined;
+    if (integrationOnly) {
+      // Use the same already-proven local MFA configuration and empty database
+      // as the browser laboratory. Never inherit remote project settings.
+      const testEnv = {
+        ...localEnv,
+        SUPABASE_TEST_HOMOLOGATION: "I_ACKNOWLEDGE_FAKE_DATA_ONLY",
+        SUPABASE_TEST_ENVIRONMENT: "local",
+        SUPABASE_TEST_URL: status.API_URL,
+        NEXT_PUBLIC_SUPABASE_URL: status.API_URL,
+        SUPABASE_TEST_DB_URL: status.DB_URL,
+        SUPABASE_TEST_ANON_KEY: status.ANON_KEY,
+        SUPABASE_TEST_SERVICE_ROLE_KEY: status.SERVICE_ROLE_KEY,
+        SUPABASE_TEST_ADMIN_EMAIL: email,
+        SUPABASE_TEST_ADMIN_PASSWORD: password,
+      };
+      command("npm", ["run", "test:integration", "--",
+        "tests/integration/documents-official.authorization.test.ts",
+        "tests/integration/operational.authorization.test.ts",
+        "tests/integration/budgets.authorization.test.ts",
+        "tests/integration/agenda-return-consistency.test.ts"], testEnv, "inherit");
+      console.log("LOCAL_RELEASE_INTEGRATION_PASS");
+      return;
+    }
     const authCookies = new Map();
     const admin = createServerClient(status.API_URL, status.ANON_KEY, {
       cookies: {
