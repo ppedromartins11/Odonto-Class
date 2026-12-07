@@ -38,7 +38,8 @@ function command(exe, args, env = localEnv, stdio = "pipe") {
 
 async function main() {
   const mode = process.argv.slice(2).join(" ");
-  const integrationOnly = mode === "--github-hosted-disposable --integration";
+  const atomicCandidate = mode === "--github-hosted-disposable --budget-atomic";
+  const integrationOnly = mode === "--github-hosted-disposable --integration" || atomicCandidate;
   if ((mode !== "--github-hosted-disposable" && !integrationOnly) ||
       process.env.GITHUB_ACTIONS !== "true" ||
       process.env.RUNNER_ENVIRONMENT !== "github-hosted" || !process.env.RUNNER_TEMP)
@@ -97,6 +98,14 @@ async function main() {
     const counts = (await db.query("select (select count(*)::int from auth.users) as users, (select count(*)::int from public.usuarios) as profiles, (select count(*)::int from public.pacientes) as patients")).rows[0];
     assert.deepEqual(counts, { users: 0, profiles: 0, patients: 0 }, "LAB_NOT_EMPTY");
     console.log("LOCAL_MIGRATIONS_PASS: " + ledger.length + " migrations");
+    if (atomicCandidate) {
+      // Only after the loopback and empty-database guards above. This is not
+      // in the migration ledger and must never be installed on a hosted DB.
+      const candidate = await readFile(join(root, "tests", "fixtures", "budget-atomic-candidate.sql"), "utf8");
+      await db.query(candidate);
+      await db.query("notify pgrst, 'reload schema'");
+      console.log("ATOMIC_BUDGET_CANDIDATE_INSTALLED_LOCAL_ONLY");
+    }
     // Bootstrap only the first synthetic admin through the same token gate as 0032.
     const email = "qa_release_" + randomUUID() + "@example.com";
     const password = "Qa-" + randomBytes(32).toString("base64url") + "!9";
@@ -130,11 +139,14 @@ async function main() {
         SUPABASE_TEST_ADMIN_EMAIL: email,
         SUPABASE_TEST_ADMIN_PASSWORD: password,
       };
-      command("npm", ["run", "test:integration", "--",
+      const suites = atomicCandidate ? ["tests/integration/budgets.authorization.test.ts"] : [
         "tests/integration/documents-official.authorization.test.ts",
         "tests/integration/operational.authorization.test.ts",
         "tests/integration/budgets.authorization.test.ts",
-        "tests/integration/agenda-return-consistency.test.ts"], testEnv, "inherit");
+        "tests/integration/agenda-return-consistency.test.ts",
+      ];
+      if (atomicCandidate) testEnv.BUDGET_ATOMIC_LOCAL_CANDIDATE = "1";
+      command("npm", ["run", "test:integration", "--", ...suites], testEnv, "inherit");
       console.log("LOCAL_RELEASE_INTEGRATION_PASS");
       return;
     }

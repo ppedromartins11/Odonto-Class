@@ -8,6 +8,7 @@ on:
       - 'components/**'
       - 'lib/**'
       - 'tests/integration/**'
+      - 'tests/fixtures/budget-atomic-candidate.sql'
       - 'scripts/homologacao/lib/safety.mjs'
       - 'scripts/homologacao/0030/config.mjs'
       - 'scripts/recovery/production-baseline.mjs'
@@ -57,3 +58,18 @@ jobs:
       - run: npm ci
       - name: Critical integration suites with local Auth and synthetic data
         run: node scripts/ux-full-local.mjs --github-hosted-disposable --integration
+
+  atomic-budget-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Test candidate atomic transaction in empty local database
+        run: node scripts/ux-full-local.mjs --github-hosted-disposable --budget-atomic
