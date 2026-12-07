@@ -1,0 +1,36 @@
+name: UX browser smoke (isolated fixture)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'components/**'
+      - 'scripts/ux-browser-smoke.mjs'
+      - '.github/workflows/ux-browser-smoke.yml'
+      - 'package-lock.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  visual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install locked application dependencies
+        run: npm ci
+      - name: Install disposable browser tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/odonto-ux-deps" --no-save --ignore-scripts --no-audit --no-fund playwright@1.56.1 axe-core@4.10.3
+          command -v google-chrome
+      - name: Responsive and accessibility checks (no backend)
+        run: node scripts/ux-browser-smoke.mjs --disposable
