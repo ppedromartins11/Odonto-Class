@@ -1,7 +1,7 @@
 import { AlertCircle, CheckCircle2, Info, LoaderCircle } from "lucide-react";
 
 export function FieldError({ id, message }: { id: string; message?: string }) {
-  return message ? <p id={id} className="mt-1.5 text-sm text-destructive">{message}</p> : null;
+  return message ? <span id={id} className="mt-1.5 block text-sm text-destructive">{message}</span> : null;
 }
 
 export function FormFeedback({ message, tone = "error", id }: { message?: string | null; tone?: "error" | "success" | "info" | "pending"; id?: string }) {

@@ -186,5 +186,5 @@ export async function createDocument(_: DomainActionState, form: FormData): Prom
   }
   revalidatePath(`/pacientes/${patientId}`);
   revalidatePath("/documentos");
-  redirect(`/pacientes/${patientId}?tab=documentos`);
+  redirect(`/pacientes/${patientId}?aba=documentos`);
 }

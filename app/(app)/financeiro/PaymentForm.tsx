@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useState } from "react";
 import { FormFeedback, SubmissionFeedback } from "../../../components/ui/FormFeedback";
-import { formatCents } from "@/lib/financial/validation";
+import { formatCents, parsePaymentCents } from "@/lib/financial/validation";
 import { PatientPicker } from "@/app/(app)/agenda/PatientPicker";
 import { initialPaymentActionState, type PaymentReference } from "@/lib/financial/types";
 import { isPaymentReferenceAvailable, loadPaymentReferences, type ReferenceLoadResult } from "@/lib/financial/payment-reference-loader";
@@ -46,7 +46,8 @@ export function PaymentForm({ patient, initialReference }: { patient?: PatientOp
 
   const loaded = loadStatus === "success" || loadStatus === "empty";
   const referenceAvailable = isPaymentReferenceAvailable(reference, references);
-  const canSubmit = !!selectedPatient && loaded && referenceAvailable && (reference !== "none" || confirmNoReference);
+  const validAmount = parsePaymentCents(cents) !== null;
+  const canSubmit = !!selectedPatient && loaded && referenceAvailable && (reference !== "none" || confirmNoReference) && validAmount;
   const referenceMessage = loadStatus === "loading" ? "Carregando atendimentos e orçamentos..."
     : loadStatus === "empty" ? "Nenhum atendimento ou orçamento disponível para este paciente."
     : loadStatus === "network" ? "Sem conexão para carregar atendimentos e orçamentos. Verifique a rede e tente novamente."
@@ -95,7 +96,8 @@ export function PaymentForm({ patient, initialReference }: { patient?: PatientOp
             <input name="date" type="date" required defaultValue={todayInClinic()} className="mt-1 block min-h-11 w-full rounded border bg-background px-3" />
           </label>
           <label className="text-sm">Valor (R$)
-            <input type="number" min="0.01" step="0.01" required value={amount} onChange={(event) => setAmount(event.target.value)} className="mt-1 block min-h-11 w-full rounded border bg-background px-3" />
+            <input type="number" min="0.01" max="1000000" step="0.01" required aria-invalid={amount !== "" && !validAmount} aria-describedby="payment-amount-hint" value={amount} onChange={(event) => setAmount(event.target.value)} className="mt-1 block min-h-11 w-full rounded border bg-background px-3" />
+            <span id="payment-amount-hint" className="mt-1 block text-xs text-muted-foreground">Informe o valor entre R$ 0,01 e R$ 1.000.000,00.</span>
           </label>
           <label className="text-sm">Forma de pagamento
             <select name="method" required className="mt-1 block min-h-11 w-full rounded border bg-background px-3">
@@ -108,7 +110,7 @@ export function PaymentForm({ patient, initialReference }: { patient?: PatientOp
           </label>
         </div>
       </section>
-      {Number.isSafeInteger(cents) && cents > 0 && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-4"><span className="text-sm text-muted-foreground">Valor a registrar</span><strong className="text-lg tabular-nums">{formatCents(cents)}</strong></div>}
+      {validAmount && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-4"><span className="text-sm text-muted-foreground">Valor a registrar</span><strong className="text-lg tabular-nums">{formatCents(cents)}</strong></div>}
       {!selectedPatient && <FormFeedback tone="info" message="Selecione um paciente para iniciar o registro." />}
       <SubmissionFeedback pending={pending} error={state.error} pendingMessage="Registrando pagamento... Aguarde a confirmação." />
       <div className="flex justify-end"><button disabled={pending || !canSubmit} className="min-h-11 rounded bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">{pending ? "Registrando..." : "Registrar pagamento"}</button></div>
