@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useActionState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { FieldError, SubmissionFeedback } from "../../../components/ui/FormFeedback";
 import { initialPatientActionState } from "@/lib/patients/action-state";
 import type { Patient } from "@/lib/patients/types";
 import { createPatient, updatePatient } from "./actions";
@@ -14,12 +15,6 @@ type Props = {
   canEditClinical?: boolean;
 };
 
-function FieldError({ message }: { message?: string }) {
-  return message ? (
-    <p className="mt-1 text-xs text-destructive">{message}</p>
-  ) : null;
-}
-
 export function PatientForm({ mode, patient, canEditClinical = false }: Props) {
   const action = mode === "create" ? createPatient : updatePatient;
   const [state, formAction, pending] = useActionState(
@@ -29,7 +24,7 @@ export function PatientForm({ mode, patient, canEditClinical = false }: Props) {
   const cancelHref = patient ? `/pacientes/${patient.id}` : "/pacientes";
 
   return (
-    <form action={formAction} className="space-y-6">
+    <form action={formAction} aria-busy={pending} className="space-y-6">
       {patient && <input type="hidden" name="patientId" value={patient.id} />}
 
       <section className="rounded-lg border border-border bg-card p-5">
@@ -45,7 +40,7 @@ export function PatientForm({ mode, patient, canEditClinical = false }: Props) {
         <div className="grid gap-4 md:grid-cols-2">
           <div className="md:col-span-2">
             <label htmlFor="nome" className="mb-1.5 block text-foreground">
-              Nome completo
+              Nome completo (obrigatório)
             </label>
             <Input
               id="nome"
@@ -55,9 +50,10 @@ export function PatientForm({ mode, patient, canEditClinical = false }: Props) {
               maxLength={200}
               defaultValue={patient?.nome ?? ""}
               error={Boolean(state.fieldErrors?.nome)}
+              aria-describedby={state.fieldErrors?.nome ? "nome-error" : undefined}
               autoComplete="name"
             />
-            <FieldError message={state.fieldErrors?.nome} />
+            <FieldError id="nome-error" message={state.fieldErrors?.nome} />
           </div>
 
           <div>
@@ -70,8 +66,9 @@ export function PatientForm({ mode, patient, canEditClinical = false }: Props) {
               type="date"
               defaultValue={patient?.data_nascimento ?? ""}
               error={Boolean(state.fieldErrors?.dataNascimento)}
+              aria-describedby={state.fieldErrors?.dataNascimento ? "dataNascimento-error" : undefined}
             />
-            <FieldError message={state.fieldErrors?.dataNascimento} />
+            <FieldError id="dataNascimento-error" message={state.fieldErrors?.dataNascimento} />
           </div>
 
           <div>
@@ -86,9 +83,10 @@ export function PatientForm({ mode, patient, canEditClinical = false }: Props) {
               defaultValue={patient?.telefone_contato ?? ""}
               placeholder="Formato livre"
               error={Boolean(state.fieldErrors?.telefoneContato)}
+              aria-describedby={state.fieldErrors?.telefoneContato ? "telefoneContato-error" : undefined}
               autoComplete="tel"
             />
-            <FieldError message={state.fieldErrors?.telefoneContato} />
+            <FieldError id="telefoneContato-error" message={state.fieldErrors?.telefoneContato} />
           </div>
 
           <div className="md:col-span-2">
@@ -105,8 +103,9 @@ export function PatientForm({ mode, patient, canEditClinical = false }: Props) {
               defaultValue={patient?.documento_identificacao ?? ""}
               placeholder="Opcional, sem formato obrigatório"
               error={Boolean(state.fieldErrors?.documentoIdentificacao)}
+              aria-describedby={state.fieldErrors?.documentoIdentificacao ? "documentoIdentificacao-error" : undefined}
             />
-            <FieldError message={state.fieldErrors?.documentoIdentificacao} />
+            <FieldError id="documentoIdentificacao-error" message={state.fieldErrors?.documentoIdentificacao} />
           </div>
         </div>
       </section>
@@ -125,16 +124,12 @@ export function PatientForm({ mode, patient, canEditClinical = false }: Props) {
         </section>
       )}
 
-      {state.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {state.error}
-        </p>
-      )}
+      <SubmissionFeedback pending={pending} error={state.error} />
 
       <div className="flex flex-wrap justify-end gap-2">
         <Link
           href={cancelHref}
-          className="inline-flex h-10 items-center justify-center rounded-md border border-border bg-secondary px-4 text-sm font-medium text-secondary-foreground hover:bg-secondary/80"
+          className="inline-flex min-h-11 items-center justify-center rounded-md border border-border bg-secondary px-4 text-sm font-medium text-secondary-foreground hover:bg-secondary/80"
         >
           Cancelar
         </Link>
@@ -185,12 +180,13 @@ export function ClinicalFields({
             rows={3}
             defaultValue={field.value ?? ""}
             aria-invalid={Boolean(fieldErrors?.[field.name])}
+            aria-describedby={fieldErrors?.[field.name] ? `${field.name}-error` : undefined}
             className={`w-full resize-y rounded-md border bg-input-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring ${
               fieldErrors?.[field.name] ? "border-destructive" : "border-border"
             }`}
             placeholder="Não informado"
           />
-          <FieldError message={fieldErrors?.[field.name]} />
+          <FieldError id={`${field.name}-error`} message={fieldErrors?.[field.name]} />
         </div>
       ))}
     </div>

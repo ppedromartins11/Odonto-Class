@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import { Button } from "@/components/ui/Button";
+import { SubmissionFeedback } from "../../../components/ui/FormFeedback";
 import { initialPatientActionState } from "@/lib/patients/action-state";
 import type { PatientClinicalAlerts } from "@/lib/patients/types";
 import { updatePatientClinicalAlerts } from "./actions";
@@ -22,7 +23,7 @@ export function PatientClinicalAlertsForm({
   );
 
   return (
-    <form action={formAction} className={embedded ? "mt-4 space-y-4" : "rounded-lg border border-border bg-card p-5"}>
+    <form action={formAction} aria-busy={pending} className={embedded ? "mt-4 space-y-4" : "rounded-lg border border-border bg-card p-5"}>
       <input type="hidden" name="patientId" value={patientId} />
       {!embedded && <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -42,16 +43,7 @@ export function PatientClinicalAlertsForm({
         fieldErrors={state.fieldErrors}
       />
 
-      {state.error && (
-        <p role="alert" className="mt-4 text-sm text-destructive">
-          {state.error}
-        </p>
-      )}
-      {state.success && (
-        <p role="status" className="mt-4 text-sm text-green-700">
-          Alertas clínicos atualizados.
-        </p>
-      )}
+      <SubmissionFeedback pending={pending} error={state.error} successMessage={state.success ? "Alertas clínicos atualizados." : undefined} />
 
       <div className="mt-4 flex justify-end">
         <Button type="submit" disabled={pending}>
