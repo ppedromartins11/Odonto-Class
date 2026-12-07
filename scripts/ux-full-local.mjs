@@ -1,0 +1,258 @@
+/**
+ * Disposable release lab on a GitHub-hosted runner. No hosted project,
+ * production secrets, backups or external credentials are accepted.
+ */
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, readdir, copyFile, rm, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { createServerClient } from "@supabase/ssr";
+import { elevateQaAdminToAal2 } from "../tests/integration/helpers.ts";
+import { resolve, join } from "node:path";
+import { Client } from "pg";
+import { createClient } from "@supabase/supabase-js";
+import { migrationVersionsFromFiles, LOCAL_VERSIONS, exactVersions } from "./recovery/production-baseline.mjs";
+
+const root = process.cwd();
+const cli = resolve(root, "node_modules/supabase/dist/supabase.js");
+const localEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  /^(PATH|Path|HOME|USER|LOGNAME|LANG|LC_[A-Z_]+|TMPDIR|TMP|TEMP|CI|TERM|RUNNER_TEMP|GITHUB_ACTIONS|RUNNER_ENVIRONMENT|SYSTEMROOT|SystemRoot)$/.test(key)));
+const allowedApi = "http://127.0.0.1:54321";
+const origin = "http://127.0.0.1:4174";
+const require = createRequire(join(process.env.RUNNER_TEMP ?? "/invalid", "odonto-ux-deps", "package.json"));
+
+function command(exe, args, env = localEnv, stdio = "pipe") {
+  const result = spawnSync(exe, args, { cwd: root, env, encoding: "utf8", stdio, maxBuffer: 32 * 1024 * 1024 });
+  if (result.error || result.status !== 0) {
+    // Only local synthetic CLI diagnostics; never display CLI stdout (local keys).
+    if (stdio === "pipe" && typeof result.stderr === "string") {
+      const diagnostic = result.stderr.split("\n").filter(line =>
+        /error|failed|migration|SQLSTATE/i.test(line) && !/token|key|password|postgresql:\/\//i.test(line)).slice(-12).join("\n");
+      if (diagnostic) console.error(diagnostic.slice(0, 2500));
+    }
+    throw new Error("LOCAL_LAB_COMMAND_FAILED:" + (args[1] ?? args[0] ?? "unknown"));
+  }
+  return result.stdout;
+}
+
+async function main() {
+  if (process.argv.slice(2).join(" ") !== "--github-hosted-disposable" ||
+      process.env.GITHUB_ACTIONS !== "true" ||
+      process.env.RUNNER_ENVIRONMENT !== "github-hosted" || !process.env.RUNNER_TEMP)
+    throw new Error("DISPOSABLE_GITHUB_RUNNER_REQUIRED");
+  const workdir = await mkdtemp(join(process.env.RUNNER_TEMP, "odonto-v1-"));
+  const local = (args) => command(process.execPath, [cli, ...args, "--workdir", workdir]);
+  let db;
+  let browser;
+  let app;
+  let startAttempted = false;
+  try {
+    // Generated TOML belongs only to this temporary workdir.
+    for (const name of [".env", ".env.local", ".env.production", ".env.production.local", ".env.test.local"]) {
+      try { await readFile(join(root, name)); throw new Error("UNEXPECTED_ENV_FILE"); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    }
+    if (Object.keys(process.env).some(key => /SUPABASE|VERCEL_TOKEN/i.test(key))) throw new Error("UNEXPECTED_BACKEND_ENV");
+    local(["init"]);
+    const configPath = join(workdir, "supabase", "config.toml");
+    let config = await readFile(configPath, "utf8");
+    const section = /^\[auth\.mfa\.totp\]\s*\r?\n([\s\S]*?)(?=^\[|$(?![\s\S]))/m;
+    assert.equal((config.match(/^\[auth\.mfa\.totp\]/gm) ?? []).length, 1, "TOTP_CONFIG_SECTION");
+    config = config.replace(section, (whole, body) => {
+      for (const key of ["enroll_enabled", "verify_enabled"]) {
+        const pattern = new RegExp("^" + key + "\\s*=\\s*(?:true|false)\\s*$", "gm");
+        assert.equal((body.match(pattern) ?? []).length, 1, "TOTP_CONFIG_KEY");
+        body = body.replace(pattern, key + " = true");
+      }
+      return "[auth.mfa.totp]\n" + body;
+    });
+    await writeFile(configPath, config);
+    const migrations = join(workdir, "supabase", "migrations");
+    await mkdir(migrations, { recursive: true });
+    const source = join(root, "supabase", "migrations");
+    const files = (await readdir(source)).filter(name => name.endsWith(".sql"));
+    assert.ok(exactVersions(migrationVersionsFromFiles(files), LOCAL_VERSIONS), "REPOSITORY_MIGRATION_DRIFT");
+    for (const file of files) await copyFile(join(source, file), join(migrations, file));
+    startAttempted = true;
+    console.log("Starting disposable local Supabase (no hosted project)...");
+    local(["start"]);
+    const status = JSON.parse(local(["status", "-o", "json"]));
+    assert.equal(status.API_URL, allowedApi, "LOCAL_API_ORIGIN_MISMATCH");
+    const dbUrl = new URL(status.DB_URL);
+    assert.equal(dbUrl.protocol, "postgresql:");
+    assert.equal(dbUrl.hostname, "127.0.0.1");
+    assert.equal(dbUrl.port, "54322");
+    assert.equal(dbUrl.pathname, "/postgres");
+    assert.equal(dbUrl.username, "postgres");
+    assert.equal(dbUrl.search, "");
+    assert.equal(dbUrl.hash, "");
+    assert.ok(status.ANON_KEY && status.SERVICE_ROLE_KEY, "LOCAL_LEGACY_KEYS_MISSING");
+    db = new Client({ connectionString: status.DB_URL, connectionTimeoutMillis: 10000 });
+    await db.connect();
+    const ledger = (await db.query("select version::text as version from supabase_migrations.schema_migrations order by version")).rows.map(row => row.version);
+    assert.ok(exactVersions(ledger, LOCAL_VERSIONS), "LOCAL_MIGRATIONS_NOT_FULLY_APPLIED");
+    const counts = (await db.query("select (select count(*)::int from auth.users) as users, (select count(*)::int from public.usuarios) as profiles, (select count(*)::int from public.pacientes) as patients")).rows[0];
+    assert.deepEqual(counts, { users: 0, profiles: 0, patients: 0 }, "LAB_NOT_EMPTY");
+    console.log("LOCAL_MIGRATIONS_PASS: " + ledger.length + " migrations");
+    // Bootstrap only the first synthetic admin through the same token gate as 0032.
+    const email = "qa_release_" + randomUUID() + "@example.com";
+    const password = "Qa-" + randomBytes(32).toString("base64url") + "!9";
+    const token = randomBytes(32).toString("hex");
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    await db.query("insert into bootstrap_private.initial_admin_authorization (email,nome,token_hash,expires_at) values($1,$2,$3,clock_timestamp()+interval '10 minutes')", [email, "QA_RELEASE_INITIAL_ADMIN", tokenHash]);
+    const clientOptions = { auth: { persistSession: false, autoRefreshToken: false } };
+    const service = createClient(status.API_URL, status.SERVICE_ROLE_KEY, clientOptions);
+    const initial = await service.auth.admin.createUser({ email, password, email_confirm: true, app_metadata: { initial_admin_bootstrap_token: token } });
+    if (initial.error || !initial.data.user) throw new Error("LOCAL_INITIAL_ADMIN_BOOTSTRAP_FAILED");
+    const profile = await db.query("select count(*)::int as n from public.usuarios where id=$1 and perfil='administrador' and status='ativo'", [initial.data.user.id]);
+    assert.equal(profile.rows[0].n, 1, "LOCAL_INITIAL_ADMIN_PROFILE_MISSING");
+    const login = createClient(status.API_URL, status.ANON_KEY, clientOptions);
+    const signed = await login.auth.signInWithPassword({ email, password });
+    if (signed.error || signed.data.user?.id !== initial.data.user.id) throw new Error("LOCAL_INITIAL_ADMIN_LOGIN_FAILED");
+    await login.auth.signOut();
+    console.log("LOCAL_BOOTSTRAP_PASS");
+    await db.end(); db = undefined;
+    const authCookies = new Map();
+    const admin = createServerClient(status.API_URL, status.ANON_KEY, {
+      cookies: {
+        getAll: () => [...authCookies].map(([name, value]) => ({ name, value })),
+        setAll: values => { for (const { name, value, options } of values) {
+          if (options?.maxAge === 0) authCookies.delete(name); else authCookies.set(name, value);
+        }},
+      },
+    });
+    assert.equal((await admin.auth.signInWithPassword({ email, password })).error, null, "ADMIN_SIGN_IN");
+    await elevateQaAdminToAal2(admin);
+    assert.equal((await admin.auth.mfa.getAuthenticatorAssuranceLevel()).data?.currentLevel, "aal2", "ADMIN_AAL2");
+    const credentials = {};
+    for (const role of ["recepcao", "dentista"]) {
+      const identity = { email: "qa_" + role + "_" + randomUUID() + "@example.com", password: "Qa-" + randomBytes(24).toString("base64url") + "!9" };
+      const invite = await admin.rpc("prepare_user_invitation", { p_email: identity.email, p_nome: "QA_UX_" + role, p_perfil: role });
+      if (invite.error || !invite.data) throw new Error("LOCAL_INVITATION_FAILED:" + role);
+      const generated = await service.auth.admin.generateLink({ type: "invite", email: identity.email, options: { data: { provisioning_token: invite.data.token } } });
+      if (generated.error || !generated.data.user) throw new Error("LOCAL_USER_FAILED:" + role);
+      const updated = await service.auth.admin.updateUserById(generated.data.user.id, { password: identity.password, email_confirm: true });
+      if (updated.error) throw new Error("LOCAL_USER_PASSWORD_FAILED:" + role);
+      credentials[role] = identity;
+    }
+    console.log("LOCAL_REAL_AUTH_PASS: synthetic roles and real administrative MFA");
+    const env = {
+      ...localEnv,
+      NEXT_PUBLIC_SUPABASE_URL: allowedApi,
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: status.ANON_KEY,
+      SUPABASE_SERVICE_ROLE_KEY: status.SERVICE_ROLE_KEY,
+      NEXT_PUBLIC_SITE_URL: origin,
+      NEXT_TELEMETRY_DISABLED: "1",
+    };
+    console.log("Building full application against local stack...");
+    command("npm", ["run", "build"], env);
+    app = spawn(process.execPath, [resolve(root, "node_modules/next/dist/bin/next"), "start", "--hostname", "127.0.0.1", "--port", "4174"], { cwd: root, env, stdio: "ignore" });
+    for (let i = 0; i < 100; i++) {
+      if (app.exitCode !== null) throw new Error("NEXT_SERVER_EXITED");
+      try { const response = await fetch(origin + "/login"); if (response.ok) break; } catch { /* starting */ }
+      if (i === 99) throw new Error("NEXT_SERVER_NOT_READY");
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    const { chromium } = require("playwright");
+    const axePath = require.resolve("axe-core/axe.min.js");
+    browser = await chromium.launch({ executablePath: "/usr/bin/google-chrome", args: ["--no-sandbox"] });
+    const routes = ["/dashboard","/agenda","/pacientes","/retornos","/tarefas","/documentos","/estoque","/validade","/esterilizacao","/orcamentos","/financeiro","/ajuda","/pacientes/novo","/documentos/novo","/orcamentos/novo"];
+    const errors = [];
+    const blocked = [];
+    let patientId;
+    async function contextFor() {
+      const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, reducedMotion: "reduce" });
+      await context.route("**/*", route => {
+        const url = new URL(route.request().url());
+        if (url.origin !== origin && url.origin !== allowedApi) { blocked.push(url.origin); return route.abort(); }
+        return route.continue();
+      });
+      return context;
+    }
+    async function verify(page, path, role) {
+      const response = await page.goto(origin + path);
+      assert.equal(response?.status(), 200, "PAGE_HTTP:" + path);
+      await page.locator("#main-content").waitFor();
+      assert.equal(new URL(page.url()).pathname, path.split("?")[0], "UNEXPECTED_REDIRECT:" + path);
+      assert.equal(await page.locator("main").count(), 1, "MAIN_LANDMARK:" + path);
+      assert.equal(await page.getByText(/Application error:|Something went wrong|Ocorreu um erro inesperado/i).count(), 0, "PAGE_ERROR:" + path);
+      // Desktop first. Mobile checks run for primary modified pages below.
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "DESKTOP_OVERFLOW:" + path);
+      console.log("PAGE_PASS", role, path.split("?")[0].replace(/\/[0-9a-f-]{36}/g, "/fixture"));
+    }
+    const anon = await contextFor();
+    const guest = await anon.newPage();
+    await guest.goto(origin + "/dashboard");
+    assert.equal(new URL(guest.url()).pathname, "/login", "ANONYMOUS_ACCESS");
+    await anon.close();
+    for (const role of ["recepcao","dentista","administrador"]) {
+      const context = await contextFor();
+      const page = await context.newPage();
+      page.on("pageerror", () => errors.push(role + ":PAGE_RUNTIME_ERROR"));
+      if (role === "administrador") {
+        // Genuine locally issued AAL2 cookie, not an authorization bypass.
+        await context.addCookies([...authCookies].map(([name,value]) => ({ name, value, url: origin })));
+        await page.goto(origin + "/dashboard");
+      } else {
+        await page.goto(origin + "/login");
+        await page.locator("#email").fill(credentials[role].email);
+        await page.locator("#password").fill(credentials[role].password);
+        await page.getByRole("button", { name: "Entrar", exact: true }).click();
+        await page.waitForURL("**/dashboard");
+      }
+      await page.locator("#main-content").waitFor();
+      console.log("LOGIN_PASS", role);
+      const allowed = [...routes, ...(role === "dentista" ? [] : ["/agenda/novo", "/financeiro/novo"]), ...(role === "administrador" ? ["/usuarios","/servicos"] : [])];
+      for (const path of allowed) await verify(page, path, role);
+      for (const path of ["/dashboard","/ajuda","/pacientes/novo","/documentos/novo","/orcamentos/novo", ...(role === "dentista" ? [] : ["/agenda/novo","/financeiro/novo"])]) {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await verify(page, path, role);
+        await page.setViewportSize({ width: 320, height: 800 });
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "MOBILE_OVERFLOW:" + path);
+        console.log("MOBILE_PASS", role, path);
+        await page.setViewportSize({ width: 1366, height: 900 });
+      }
+      await page.goto(origin + "/ajuda");
+      await page.locator("main details").first().locator("summary").click();
+      assert.equal(await page.locator("main details").first().getAttribute("open"), "", "HELP_DISCLOSURE");
+      await page.addScriptTag({ path: axePath });
+      const violations = await page.evaluate(async () => (await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a","wcag2aa","wcag21a","wcag21aa"] } })).violations.map(v => ({id:v.id,targets:v.nodes.map(n=>n.target)})));
+      assert.deepEqual(violations, [], "HELP_AXE:" + role);
+      if (role === "recepcao") {
+        await page.goto(origin + "/pacientes/novo");
+        await page.locator("#nome").fill("QA UX Paciente fictício");
+        await page.locator("#telefoneContato").fill("67999990000");
+        await page.getByRole("button", {name:"Cadastrar paciente", exact:true}).click();
+        await page.waitForURL(/\/pacientes\/[0-9a-f-]{36}$/);
+        patientId = new URL(page.url()).pathname.split("/").at(-1);
+        await page.getByRole("heading",{name:"QA UX Paciente fictício",exact:true}).waitFor();
+        console.log("PATIENT_CREATE_PASS");
+        await verify(page, "/pacientes/" + patientId, role);
+      } else if (patientId) {
+        await verify(page, "/pacientes/" + patientId, role);
+      }
+      if (role !== "administrador") {
+        await page.goto(origin + "/usuarios");
+        assert.equal(new URL(page.url()).pathname, "/dashboard", "ADMIN_ROUTE_ACCESS");
+      }
+      await context.close();
+    }
+    assert.deepEqual(errors, [], "BROWSER_RUNTIME_ERRORS");
+    assert.deepEqual(blocked, [], "EXTERNAL_BROWSER_REQUESTS");
+    console.log("FULL_APP_UX_PASS");
+  } finally {
+    await browser?.close();
+    if (app) { app.kill("SIGTERM"); await new Promise(resolve => { if (app.exitCode !== null) resolve(); else { app.once("exit", resolve); setTimeout(resolve, 3000).unref(); } }); }
+    if (db) await db.end();
+    if (startAttempted) local(["stop", "--no-backup"]);
+    await rm(workdir, { recursive: true, force: true });
+  }
+}
+
+main().catch(error => {
+  // Errors are deliberately reduced to non-sensitive diagnostics.
+  const safe = /^[A-Z0-9_: /?=.-]+$/i.test(error.message) && error.message.length < 180 ? error.message : error.name;
+  console.error("FULL_APP_UX_FAILED:", safe);
+  process.exitCode = 1;
+});
