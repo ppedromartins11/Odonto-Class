@@ -112,7 +112,7 @@ export default async function DashboardPage() {
   return (
     <div className="mx-auto min-w-0 max-w-7xl space-y-5">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{greetingForNow()}, {firstName}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">{greetingForNow()}, {firstName}</h1>
         <p className="mt-1 text-sm text-muted-foreground">{user.perfil === "dentista" ? "Acompanhe sua agenda e os atendimentos de hoje." : "Organize os atendimentos e as pendências da clínica."}</p>
         <p className="mt-1 text-xs text-muted-foreground">{formatClinicDate(today, { weekday: "long", day: "2-digit", month: "long" })}</p>
       </header>
