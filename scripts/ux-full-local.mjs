@@ -160,6 +160,7 @@ async function main() {
     const routes = ["/dashboard","/agenda","/pacientes","/retornos","/tarefas","/documentos","/estoque","/validade","/esterilizacao","/orcamentos","/financeiro","/ajuda","/pacientes/novo","/documentos/novo","/orcamentos/novo"];
     const errors = [];
     const blocked = [];
+    const findings = [];
     let patientId;
     async function contextFor() {
       const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, reducedMotion: "reduce" });
@@ -170,6 +171,24 @@ async function main() {
       });
       return context;
     }
+    async function checkFit(page, path, role) {
+      const layout = await page.evaluate(() => ({
+        viewport: innerWidth, document: document.documentElement.scrollWidth,
+        overflowing: Array.from(document.querySelectorAll("#main-content *")).filter(el => {
+          const box = el.getBoundingClientRect();
+          return box.right > innerWidth + 2 && !el.closest(".overflow-x-auto, .overflow-auto, [inert]");
+        }).slice(0, 5).map(el => ({ tag: el.tagName, classes: String(el.className).slice(0, 160) })),
+      }));
+      if (layout.document > layout.viewport + 1) {
+        const label = path.split("?")[0].replace(/\/[0-9a-f-]{36}/g, "/fixture");
+        findings.push("OVERFLOW:" + role + ":" + label + ":" + layout.viewport);
+        console.log("OVERFLOW_DETAIL", role, label, JSON.stringify(layout));
+      }
+    }
+    async function attempt(label, callback) {
+      try { await callback(); }
+      catch (error) { findings.push(label); console.log("CHECK_FAILED", label, error.name); }
+    }
     async function verify(page, path, role) {
       const response = await page.goto(origin + path);
       assert.equal(response?.status(), 200, "PAGE_HTTP:" + path);
@@ -178,7 +197,7 @@ async function main() {
       assert.equal(await page.locator("main").count(), 1, "MAIN_LANDMARK:" + path);
       assert.equal(await page.getByText(/Application error:|Something went wrong|Ocorreu um erro inesperado/i).count(), 0, "PAGE_ERROR:" + path);
       // Desktop first. Mobile checks run for primary modified pages below.
-      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "DESKTOP_OVERFLOW:" + path);
+      await checkFit(page, path, role);
       console.log("PAGE_PASS", role, path.split("?")[0].replace(/\/[0-9a-f-]{36}/g, "/fixture"));
     }
     const anon = await contextFor();
@@ -204,12 +223,12 @@ async function main() {
       await page.locator("#main-content").waitFor();
       console.log("LOGIN_PASS", role);
       const allowed = [...routes, ...(role === "dentista" ? [] : ["/agenda/novo", "/financeiro/novo"]), ...(role === "administrador" ? ["/usuarios","/servicos"] : [])];
-      for (const path of allowed) await verify(page, path, role);
+      for (const path of allowed) await attempt("PAGE:" + role + ":" + path, () => verify(page, path, role));
       for (const path of ["/dashboard","/ajuda","/pacientes/novo","/documentos/novo","/orcamentos/novo", ...(role === "dentista" ? [] : ["/agenda/novo","/financeiro/novo"])]) {
         await page.setViewportSize({ width: 390, height: 844 });
-        await verify(page, path, role);
+        await attempt("MOBILE:" + role + ":" + path, () => verify(page, path, role));
         await page.setViewportSize({ width: 320, height: 800 });
-        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "MOBILE_OVERFLOW:" + path);
+        await checkFit(page, path, role);
         console.log("MOBILE_PASS", role, path);
         await page.setViewportSize({ width: 1366, height: 900 });
       }
@@ -238,6 +257,8 @@ async function main() {
       }
       await context.close();
     }
+    if (findings.length) console.log("UX_FINDINGS", JSON.stringify(findings));
+    assert.equal(findings.length, 0, "FULL_APP_LAYOUT_OR_PAGE_FAILURES");
     assert.deepEqual(errors, [], "BROWSER_RUNTIME_ERRORS");
     assert.deepEqual(blocked, [], "EXTERNAL_BROWSER_REQUESTS");
     console.log("FULL_APP_UX_PASS");
