@@ -2,6 +2,7 @@
 
 import { useActionState, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
+import { FieldError, FormFeedback, SubmissionFeedback } from "../../../components/ui/FormFeedback";
 import { PatientPicker } from "@/app/(app)/agenda/PatientPicker";
 import { formatCents, parseReaisToCents } from "@/lib/budgets/validation";
 import { initialBudgetActionState, type BudgetDetail } from "@/lib/budgets/types";
@@ -45,6 +46,7 @@ export function BudgetEditor({
     valorUnitarioCentavos: parseReaisToCents(item.valorUnitarioReais),
     removed: item.removed === true,
   })), [items]);
+  const hasInvalidAmount = serializedItems.some(item => !item.removed && item.valorUnitarioCentavos === null);
   const total = useMemo(() => serializedItems
     .filter((item) => !item.removed)
     .reduce((sum, item) => sum + Math.max(0, item.quantidade || 0) * (item.valorUnitarioCentavos ?? 0), 0),
@@ -55,7 +57,7 @@ export function BudgetEditor({
   };
 
   return (
-    <form action={action} className="space-y-5">
+    <form action={action} aria-busy={pending} className="space-y-5">
       <input type="hidden" name="budgetId" value={budget?.id ?? ""} />
       <input type="hidden" name="items" value={JSON.stringify(serializedItems)} />
 
@@ -82,6 +84,7 @@ export function BudgetEditor({
               disabled={!editable}
               defaultValue={budget?.profissional_id ?? ""}
               aria-invalid={Boolean(state.fieldErrors?.professionalId)}
+              aria-describedby={state.fieldErrors?.professionalId ? "budget-professional-error" : undefined}
               className="mt-1 block h-11 w-full min-w-0 rounded border bg-background px-3 text-base disabled:opacity-60 sm:text-sm"
             >
               <option value="">Selecione</option>
@@ -90,7 +93,7 @@ export function BudgetEditor({
               ))}
             </select>
             {state.fieldErrors?.professionalId && (
-              <span className="mt-1 block text-xs text-destructive">{state.fieldErrors.professionalId}</span>
+              <FieldError id="budget-professional-error" message={state.fieldErrors.professionalId} />
             )}
           </label>
           <label className="min-w-0 text-sm">
@@ -101,10 +104,11 @@ export function BudgetEditor({
               disabled={!editable}
               defaultValue={budget?.validade_em ?? ""}
               aria-invalid={Boolean(state.fieldErrors?.validity)}
+              aria-describedby={state.fieldErrors?.validity ? "budget-validity-error" : undefined}
               className="mt-1 block h-11 w-full min-w-0 max-w-full rounded border bg-background px-3 text-base disabled:opacity-60 sm:text-sm"
             />
             {state.fieldErrors?.validity && (
-              <span className="mt-1 block text-xs text-destructive">{state.fieldErrors.validity}</span>
+              <FieldError id="budget-validity-error" message={state.fieldErrors.validity} />
             )}
           </label>
           <label className="min-w-0 text-sm md:col-span-2">
@@ -129,6 +133,7 @@ export function BudgetEditor({
           {editable && (
             <button
               type="button"
+              disabled={pending}
               onClick={() => setItems((current) => [...current, newItem()])}
               className="inline-flex min-h-10 items-center gap-1 rounded border px-3 text-sm hover:bg-secondary"
             >
@@ -175,6 +180,7 @@ export function BudgetEditor({
                 <button
                   type="button"
                   aria-label={`Remover item ${index + 1}`}
+                  disabled={pending}
                   onClick={() => update(index, { removed: true })}
                   className="inline-flex h-11 w-11 items-center justify-center rounded border text-destructive hover:bg-destructive/10"
                 >
@@ -185,21 +191,23 @@ export function BudgetEditor({
           ))}
         </div>
         {state.fieldErrors?.items && (
-          <p role="alert" className="mt-3 text-sm text-destructive">{state.fieldErrors.items}</p>
+          <FormFeedback message={state.fieldErrors.items} />
         )}
-        <div className="mt-4 flex justify-end border-t pt-4 text-base font-semibold">
-          Total: {formatCents(total)}
+        <div className="mt-4 flex flex-wrap justify-between gap-2 border-t pt-4">
+          <span className="text-sm text-muted-foreground">{items.filter(item => !item.removed).length} item(ns)</span>
+          <span className="text-base font-semibold tabular-nums">Total {hasInvalidAmount ? "parcial" : "estimado"}: {formatCents(total)}</span>
         </div>
+        {hasInvalidAmount && <div className="mt-2"><FormFeedback tone="info" message="Corrija os valores inválidos para calcular o total completo." /></div>}
       </section>
 
-      {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
+      <SubmissionFeedback pending={pending} error={state.error} successMessage={state.success ? "Orçamento salvo." : undefined} />
       {editable && (
         <div className="flex flex-wrap justify-end gap-2">
           <button type="submit" name="desiredStatus" value="rascunho" disabled={pending} className="h-11 rounded border px-4 text-sm font-medium hover:bg-secondary">
-            Salvar rascunho
+            {pending ? "Salvando..." : "Salvar rascunho"}
           </button>
           <button type="submit" name="desiredStatus" value="enviado" disabled={pending} className="h-11 rounded bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90">
-            {pending ? "Salvando..." : "Salvar e enviar"}
+            {pending ? "Salvando..." : "Salvar e marcar como enviado"}
           </button>
         </div>
       )}

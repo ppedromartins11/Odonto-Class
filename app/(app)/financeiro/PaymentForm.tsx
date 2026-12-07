@@ -1,6 +1,8 @@
 "use client";
 
 import { useActionState, useEffect, useState } from "react";
+import { FormFeedback, SubmissionFeedback } from "../../../components/ui/FormFeedback";
+import { formatCents } from "@/lib/financial/validation";
 import { PatientPicker } from "@/app/(app)/agenda/PatientPicker";
 import { initialPaymentActionState, type PaymentReference } from "@/lib/financial/types";
 import { isPaymentReferenceAvailable, loadPaymentReferences, type ReferenceLoadResult } from "@/lib/financial/payment-reference-loader";
@@ -26,7 +28,8 @@ export function PaymentForm({ patient, initialReference }: { patient?: PatientOp
   const [loadStatus, setLoadStatus] = useState<LoadStatus>(patient ? "loading" : "idle");
   const [retry, setRetry] = useState(0);
   const [confirmNoReference, setConfirmNoReference] = useState(false);
-  const [cents, setCents] = useState(0);
+  const [amount, setAmount] = useState("");
+  const cents = Math.round(Number(amount) * 100);
   const [state, action, pending] = useActionState(registerPayment, initialPaymentActionState);
   const selectedPatientId = selectedPatient?.id;
 
@@ -56,7 +59,7 @@ export function PaymentForm({ patient, initialReference }: { patient?: PatientOp
   const referenceId = reference === "none" ? "" : reference.split(":")[1] ?? "";
 
   return (
-    <form action={action} className="space-y-5">
+    <form action={action} aria-busy={pending} className="space-y-5">
       <input type="hidden" name="valueCents" value={cents} />
       <input type="hidden" name="referenceType" value={selectedPatient ? referenceType : "none"} />
       <input type="hidden" name="referenceId" value={selectedPatient ? referenceId : ""} />
@@ -74,7 +77,7 @@ export function PaymentForm({ patient, initialReference }: { patient?: PatientOp
           </div>
           <div className="text-sm">
             <label htmlFor="payment-reference">Referência</label>
-            <select id="payment-reference" value={reference} onChange={(event) => { setReference(event.target.value); setConfirmNoReference(false); }} disabled={!selectedPatient || !loaded} aria-describedby="payment-reference-feedback" aria-invalid={loaded && !referenceAvailable} className="mt-1 block h-10 w-full rounded border bg-background px-3 disabled:opacity-60">
+            <select id="payment-reference" value={reference} onChange={(event) => { setReference(event.target.value); setConfirmNoReference(false); }} disabled={!selectedPatient || !loaded} aria-describedby="payment-reference-feedback" aria-invalid={loaded && !referenceAvailable} className="mt-1 block min-h-11 w-full rounded border bg-background px-3 disabled:opacity-60">
               <option value="none">Nenhuma — somente paciente</option>
               {!referenceAvailable && reference !== "none" && <option value={reference}>Referência solicitada indisponível</option>}
               {references.map((item) => <option key={`${item.tipo}-${item.id}`} value={`${item.tipo}:${item.id}`}>{item.descricao}</option>)}
@@ -89,13 +92,13 @@ export function PaymentForm({ patient, initialReference }: { patient?: PatientOp
             </label>}
           </div>
           <label className="text-sm">Data
-            <input name="date" type="date" required defaultValue={todayInClinic()} className="mt-1 block h-10 w-full rounded border bg-background px-3" />
+            <input name="date" type="date" required defaultValue={todayInClinic()} className="mt-1 block min-h-11 w-full rounded border bg-background px-3" />
           </label>
           <label className="text-sm">Valor (R$)
-            <input type="number" min="0.01" step="0.01" required onChange={(event) => setCents(Math.round(Number(event.target.value) * 100))} className="mt-1 block h-10 w-full rounded border bg-background px-3" />
+            <input type="number" min="0.01" step="0.01" required value={amount} onChange={(event) => setAmount(event.target.value)} className="mt-1 block min-h-11 w-full rounded border bg-background px-3" />
           </label>
           <label className="text-sm">Forma de pagamento
-            <select name="method" required className="mt-1 block h-10 w-full rounded border bg-background px-3">
+            <select name="method" required className="mt-1 block min-h-11 w-full rounded border bg-background px-3">
               <option value="">Selecione</option>
               {Object.entries(methodLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
@@ -105,8 +108,10 @@ export function PaymentForm({ patient, initialReference }: { patient?: PatientOp
           </label>
         </div>
       </section>
-      {state.error && <p role="alert" className="text-sm text-destructive">{state.error}</p>}
-      <div className="flex justify-end"><button disabled={pending || !canSubmit} className="h-10 rounded bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">{pending ? "Registrando..." : "Registrar pagamento"}</button></div>
+      {Number.isSafeInteger(cents) && cents > 0 && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-4"><span className="text-sm text-muted-foreground">Valor a registrar</span><strong className="text-lg tabular-nums">{formatCents(cents)}</strong></div>}
+      {!selectedPatient && <FormFeedback tone="info" message="Selecione um paciente para iniciar o registro." />}
+      <SubmissionFeedback pending={pending} error={state.error} pendingMessage="Registrando pagamento... Aguarde a confirmação." />
+      <div className="flex justify-end"><button disabled={pending || !canSubmit} className="min-h-11 rounded bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50">{pending ? "Registrando..." : "Registrar pagamento"}</button></div>
     </form>
   );
 }
