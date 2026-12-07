@@ -21,7 +21,7 @@ export function Header({ usuario }: { usuario: UsuarioAtual }) {
   const pathname = usePathname();
 
   return (
-    <header className="fixed left-0 right-0 top-0 z-20 flex h-14 items-center gap-2 border-b border-border bg-card/95 px-3 shadow-sm backdrop-blur sm:gap-3 md:left-56 md:px-6">
+    <header className="app-shell__header fixed left-0 right-0 top-0 z-20 flex h-14 items-center gap-2 border-b border-border bg-card/95 px-3 shadow-sm backdrop-blur sm:gap-3 md:px-6">
       <Link href="/pacientes" aria-label="Buscar paciente" className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-secondary hover:text-foreground sm:hidden">
         <Search className="h-4 w-4" />
       </Link>

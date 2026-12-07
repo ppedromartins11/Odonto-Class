@@ -140,3 +140,127 @@
 .skip-link:focus {
   transform: translateY(0);
 }
+
+.app-shell {
+  --sidebar-width: 16rem;
+}
+
+.app-shell[data-sidebar-collapsed="true"] {
+  --sidebar-width: 4.5rem;
+}
+
+@media (min-width: 48rem) {
+  .app-shell__sidebar {
+    width: var(--sidebar-width);
+    transition: width 240ms ease;
+  }
+
+  .app-shell__header {
+    left: var(--sidebar-width);
+    transition: left 240ms ease;
+  }
+
+  .app-shell__main {
+    margin-left: var(--sidebar-width);
+    min-width: 0;
+    transition: margin-left 240ms ease;
+  }
+
+  .sidebar-brand__text,
+  .sidebar-link__label {
+    max-width: 12rem;
+    transition: opacity 160ms ease, max-width 240ms ease;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-brand__text,
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-link__label {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-brand__link {
+    justify-content: center;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-group__toggle {
+    display: none;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-group__items {
+    max-height: none;
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-link {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-group {
+    margin-bottom: 0.75rem;
+  }
+
+  .app-shell[data-sidebar-collapsed="true"] .sidebar-group + .sidebar-group {
+    border-top: 1px solid var(--color-sidebar-border);
+    padding-top: 0.75rem;
+  }
+}
+
+.sidebar-group__items {
+  display: grid;
+  max-height: 40rem;
+  opacity: 0;
+  visibility: hidden;
+  transition: max-height 240ms ease, opacity 180ms ease, visibility 180ms ease;
+}
+
+.sidebar-group__items--open {
+  opacity: 1;
+  visibility: visible;
+}
+
+.sidebar-group__items:not(.sidebar-group__items--open) {
+  max-height: 0;
+  overflow: hidden;
+}
+
+.sidebar-drawer {
+  pointer-events: none;
+}
+
+.sidebar-drawer--open {
+  pointer-events: auto;
+}
+
+.sidebar-drawer__overlay {
+  opacity: 0;
+  transition: opacity 240ms ease;
+}
+
+.sidebar-drawer--open .sidebar-drawer__overlay {
+  opacity: 1;
+}
+
+.sidebar-drawer__panel {
+  transform: translateX(-100%);
+  transition: transform 240ms ease;
+}
+
+.sidebar-drawer--open .sidebar-drawer__panel {
+  transform: translateX(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell__sidebar,
+  .app-shell__header,
+  .app-shell__main,
+  .sidebar-brand__text,
+  .sidebar-link__label,
+  .sidebar-group__items,
+  .sidebar-drawer__overlay,
+  .sidebar-drawer__panel {
+    transition-duration: 0.01ms;
+  }
+}

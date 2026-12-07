@@ -67,9 +67,10 @@ autorizado; `INSERT`, `UPDATE` e `DELETE` diretos sao revogados. As RPCs
 transacionais bloqueiam a linha do material antes de atualizar o saldo, para
 impedir saidas concorrentes de gerar estoque negativo.
 
-> As migrations `0001`-`0016` estao alinhadas na homologacao ficticia. A
-> `0016` foi aplicada via CLI após migration list/dry-run e o dry-run posterior
-> confirmou o banco remoto atualizado.
+> Na verificacao daquela sprint, as migrations `0001`-`0016` estavam alinhadas
+> na homologacao ficticia. A `0016` foi aplicada via CLI apos migration
+> list/dry-run; o dry-run posterior confirmou o banco remoto naquela data,
+> nao seu estado atual.
 > As migrations `0007` e `0008` sao historicas e foram preservadas sem
 > reescrita. Todas as migrations aplicadas permanecem imutaveis.
 
@@ -376,7 +377,10 @@ As RPCs novas são `list_document_author_attendances`,
 revogado. `create_document_metadata` permanece para compatibilidade do schema,
 mas sem `EXECUTE` para `authenticated`.
 
-## Sprint 22.7 — delta aditivo pendente de homologação remota
+## Sprint 22.7 — delta aditivo (registro historico)
+
+Esta secao descreve as migrations locais da Sprint 22.7; a situacao remota de
+`0030` e `0031` exige verificacao propria antes de qualquer plano de aplicacao.
 
 `0030_release_authorization_hardening.sql` adiciona `convites_provisionamento`
 (RLS sem DML de cliente; token hash, email único normalizado, perfil, autor,

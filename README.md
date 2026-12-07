@@ -95,7 +95,8 @@ rodam com `npm run test:integration` em homologação isolada.
 
 | Arquivo | Conteudo |
 |---|---|
-| `CLAUDE.md` | Regras do projeto para desenvolvimento assistido por IA |
+| `AGENTS.md` | Instruções operacionais para desenvolvimento assistido por IA |
+| `CLAUDE.md` | Ponte legada para `AGENTS.md` |
 | `docs/REQUIREMENTS.md` | Requisitos funcionais e regras de negocio |
 | `docs/ARCHITECTURE.md` | Stack e decisoes de arquitetura |
 | `docs/DATABASE.md` | Modelo de dados e ERD |

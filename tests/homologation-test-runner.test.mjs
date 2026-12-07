@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { discoverIntegrationSuites, discoverUnitFiles, isLocalOnlySource, normalizeVitestResult, runIntegration, runUnit } from "../scripts/homologacao/test-runner.mjs";
-import { configureLocalToml, isolatedLocalEnvironment, isLocalDockerEndpoint, mapLocalStatus, prepareLocalStack, projectIdForRoot } from "../scripts/homologacao/local-stack.mjs";
+import { configureLocalToml, isolatedLocalEnvironment, isLocalDockerEndpoint, mapLocalStatus, prepareLocalStack, projectIdForRoot, validateMigrationInventory } from "../scripts/homologacao/local-stack.mjs";
 
 const temporaryRoots = [];
 afterEach(async () => { for (const root of temporaryRoots.splice(0)) await rm(root, { recursive: true, force: true }); });
@@ -11,9 +12,29 @@ const env = { SUPABASE_TEST_HOMOLOGATION: "I_ACKNOWLEDGE_FAKE_DATA_ONLY", SUPABA
 async function fixture(name = "test.authorization.test.ts", source = "describe('qa', () => {});") {
   const root = await mkdtemp(join(tmpdir(), "odonto-runner-test-")); temporaryRoots.push(root);
   await mkdir(join(root, "tests/integration"), { recursive: true });
+  await cp(join(process.cwd(), "supabase/migrations"), join(root, "supabase/migrations"), { recursive: true });
   const path = `tests/integration/${name}`;
   await writeFile(join(root, path), source);
   return { root, path };
+}
+async function migrationFixture() {
+  const { root } = await fixture();
+  const directory = join(root, "supabase/migrations");
+  await rm(directory, { recursive: true });
+  await mkdir(directory, { recursive: true });
+  const names = Array.from({ length: 35 }, (_, index) => {
+    const version = String(index + 1).padStart(4, "0");
+    return index === 33 ? "0034_verified_patient_upload_metadata.sql"
+      : index === 34 ? "0035_agenda_return_consistency.sql" : `${version}_qa.sql`;
+  });
+  const contents = new Map(names.map(name => [name, `-- fictional ${name}\n`]));
+  for (const [name, bytes] of contents) await writeFile(join(directory, name), bytes);
+  const digest = (files = names) => {
+    const hash = createHash("sha256"), zero = Buffer.from([0]);
+    for (const name of [...files].sort()) hash.update(name).update(zero).update(contents.get(name)).update(zero);
+    return hash.digest("hex");
+  };
+  return { root, directory, names, contents, digest };
 }
 function report(root, path, statuses = ["passed"]) {
   return { success: true, testResults: [{ name: join(root, path), status: "passed", assertionResults: statuses.map((status, index) => ({ status, fullName: `H06: caso ${index}`, failureMessages: ["sensitive-content-must-not-survive"] })) }] };
@@ -27,6 +48,57 @@ function executor(result, code = 0) {
   });
   return { execute, output: () => output };
 }
+
+describe("local migration inventory is checked before stack mutation", () => {
+  it("accepts the complete fictional 0001–0035 inventory with its approved digest", async () => {
+    const { root, names, digest } = await migrationFixture();
+    await expect(validateMigrationInventory(root, digest())).resolves.toEqual(names);
+  });
+  it("rejects a missing migration", async () => {
+    const { root, directory, names, digest } = await migrationFixture();
+    await rm(join(directory, names[12]));
+    await expect(validateMigrationInventory(root, digest())).rejects.toThrow(/LOCAL_STACK_MIGRATION_/);
+  });
+  it("rejects a duplicate version even when the count remains 35", async () => {
+    const { root, directory, names, digest } = await migrationFixture();
+    await rm(join(directory, names[12]));
+    await writeFile(join(directory, "0012_duplicate.sql"), "-- fictional duplicate\n");
+    await expect(validateMigrationInventory(root, digest())).rejects.toThrow(/LOCAL_STACK_MIGRATION_/);
+  });
+  it("rejects an invalid SQL name", async () => {
+    const { root, directory, names, digest } = await migrationFixture();
+    await rm(join(directory, names[0]));
+    await writeFile(join(directory, "0001-invalid.sql"), "-- fictional\n");
+    await expect(validateMigrationInventory(root, digest())).rejects.toThrow(/LOCAL_STACK_MIGRATION_/);
+  });
+  it("rejects an extra non-SQL entry instead of filtering it away", async () => {
+    const { root, directory, digest } = await migrationFixture();
+    await writeFile(join(directory, "unexpected.txt"), "fictional");
+    await expect(validateMigrationInventory(root, digest())).rejects.toThrow(/LOCAL_STACK_MIGRATION_/);
+  });
+  it("rejects a source migrations junction", async () => {
+    const first = await migrationFixture(), second = await migrationFixture();
+    await rm(first.directory, { recursive: true });
+    await symlink(second.directory, first.directory, process.platform === "win32" ? "junction" : "dir");
+    await expect(validateMigrationInventory(first.root, first.digest())).rejects.toThrow(/LOCAL_STACK_MIGRATION_/);
+  });
+  it("rejects modified contents against the original digest", async () => {
+    const { root, directory, names, digest } = await migrationFixture();
+    await writeFile(join(directory, names[10]), "-- altered fictional SQL\n");
+    await expect(validateMigrationInventory(root, digest())).rejects.toThrow(/LOCAL_STACK_MIGRATION_/);
+  });
+  it("rejects a digest that does not match an otherwise valid inventory", async () => {
+    const { root } = await migrationFixture();
+    await expect(validateMigrationInventory(root, "0".repeat(64))).rejects.toThrow(/LOCAL_STACK_MIGRATION_/);
+  });
+  it("does not create workdir files or launch commands when the inventory fails", async () => {
+    const { root, directory, names } = await migrationFixture(), execute = vi.fn();
+    await rm(join(directory, names[0]));
+    await expect(prepareLocalStack({ runId: "qa", env, execute, root })).rejects.toThrow(/LOCAL_STACK_MIGRATION_/);
+    expect(execute).not.toHaveBeenCalled();
+    await expect(stat(join(root, "artifacts"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
 
 describe("homologation evidence is fail-closed", () => {
   it("uses the integration script, enforces assertions, normalizes counts and removes raw report", async () => {
@@ -144,13 +216,13 @@ describe("isolated local stack boundaries", () => {
   it("refuses a nested migrations junction and preserves historical source migrations", async () => {
     const { root } = await fixture(); const actualRoot = await realpath(root);
     const source = join(root, "supabase/migrations"); const workdir = join(root, "artifacts/homologacao/local-stack");
-    await mkdir(source, { recursive: true }); await writeFile(join(source, "0001_real.sql"), "preserve history");
+    const original = await readFile(join(source, "0001_usuarios_profissionais.sql"));
     await mkdir(join(workdir, "supabase"), { recursive: true });
     await writeFile(join(workdir, "runner-owner.json"), JSON.stringify({ projectId: projectIdForRoot(actualRoot), root: actualRoot, stackOwned: true }));
     await symlink(source, join(workdir, "supabase/migrations"), process.platform === "win32" ? "junction" : "dir");
     const execute = vi.fn();
     await expect(prepareLocalStack({ runId: "qa", env, execute, root })).rejects.toThrow("LOCAL_STACK_WORKDIR_SYMLINK");
-    expect(execute).not.toHaveBeenCalled(); expect(await readFile(join(source, "0001_real.sql"), "utf8")).toBe("preserve history");
+    expect(execute).not.toHaveBeenCalled(); expect(await readFile(join(source, "0001_usuarios_profissionais.sql"))).toEqual(original);
   });
   it("never adopts an unowned running stack on a second attempt", async () => {
     const { root } = await fixture();
@@ -191,8 +263,6 @@ describe("isolated local stack boundaries", () => {
   it("resumes owner setup after Docker recovery and resets only its local baseline before bootstrap", async () => {
     const { root } = await fixture();
     await expect(prepareLocalStack({ runId: "first", env, execute: async () => ({ code: 1 }), root })).rejects.toThrow("DOCKER_UNAVAILABLE");
-    await mkdir(join(root, "supabase/migrations"), { recursive: true });
-    for (let version = 1; version <= 33; version++) await writeFile(join(root, "supabase/migrations", `${String(version).padStart(4, "0")}_qa.sql`), "-- fake SQL, never executed");
     let statusCalls = 0;
     const execute = vi.fn(async (command, args) => {
       if (command === "docker" && args[0] === "context") return { code: 0, stdout: '"npipe:////./pipe/dockerDesktopLinuxEngine"', stderr: "" };

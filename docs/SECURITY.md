@@ -1,6 +1,9 @@
 # Seguranca e LGPD
 
-## Hardening da Sprint 22.7 — implantação remota pendente
+## Hardening da Sprint 22.7 — registro historico
+
+Esta secao descreve o hardening daquela sprint; nao confirma o estado remoto
+atual de `0030`, `0031` ou da configuracao de Auth.
 
 0030 separa autorização de metadata e binário documental: atestados/legado
 genérico só para dentista autor; declarações factuais sem CID preservam acesso
@@ -12,7 +15,8 @@ leitura de auditoria exigem AAL2 no banco.
 Provisionamento usa autorização de convite criada por admin AAL2, token de uso
 único, hash persistido, expiração e e-mail normalizado. Nenhum privilégio deriva
 de user_metadata. Desabilitar signup público manualmente é gate obrigatório
-antes do próximo deploy, além da proteção estrutural. Não foi alterado remotamente.
+antes do próximo deploy, além da proteção estrutural. O registro da sprint nao
+comprova se a configuracao remota foi alterada depois.
 
 0031 bloqueia ativação de lotes com consumo sem lote ainda reversível e impede
 estorno legado incompatível, sem reconstruir rastreabilidade histórica.

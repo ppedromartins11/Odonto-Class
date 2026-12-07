@@ -26,6 +26,35 @@ credenciais de bootstrap QA em `.env.test.example`, nunca uma conta real.
 - Testes de integracao contra o Supabase devem usar um projeto/ambiente
   de teste com dados ficticios - nunca dados reais (RN-09).
 
+## Aceite e relato de uma entrega
+
+Antes da implementação, registre o resultado observável, os perfis permitidos e
+negados quando aplicável, estados de erro/vazio e limites do escopo. Use o
+teste focado já existente ou acrescente regressão significativa; execute
+`npm run lint`, `npm run typecheck`, `npm test` e `npm run build` conforme o
+impacto, além de `git diff --check`. O CI reutiliza esses comandos.
+
+Integração, seed e homologação com Supabase exigem ambiente fictício isolado e
+autorização específica. Unitários, build e inspeção visual não comprovam RLS ou
+comportamento remoto. Ao concluir, informe em poucas linhas: resultado,
+arquivos alterados, comandos e resultados reais, revisão de segurança se
+aplicável e pendências. Não marque um gate como concluído sem evidência.
+
+## QA visual local
+
+Reutilize o roteiro manual da Sprint 9.5 abaixo e a ferramenta instalada
+`agent-browser.cmd`, sem adicionar dependência ao projeto. Antes de abrir o app,
+confirme o destino efetivo do backend e use somente dados fictícios; um servidor
+em `localhost` pode estar conectado a Supabase remoto. Carregue o guia da versão
+instalada com `agent-browser.cmd skills get core` e use sessão própria por tarefa.
+
+Para cada fluxo afetado, registre rota, perfil fictício, viewport, estado
+observado e falhas de console. Verifique as resoluções desktop do roteiro,
+uma viewport móvel definida para a tarefa, navegação por teclado/foco,
+overflow, estados loading/empty/error e uma captura sem dados sensíveis quando
+ela ajudar a revisão. Diferencie observação visual de teste funcional e de
+integração com o banco; não automatize login ou escrita remota por padrão.
+
 ## Criterios de aceitacao por requisito (resumo)
 
 | RF | Criterio objetivo |

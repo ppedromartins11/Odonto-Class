@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
-import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Client } from "pg";
 import { createClient } from "@supabase/supabase-js";
@@ -8,6 +8,56 @@ import { isLoopback } from "./test-runner.mjs";
 
 const PROJECT_ID = "odonto-homologation";
 const ACK = "I_ACKNOWLEDGE_FAKE_DATA_ONLY";
+const EXPECTED_MIGRATIONS_SHA256 = "e88d9b4851084b229b1b9f0ca340c46aad888f97879c4c23beb5569a0ae81a40";
+const pathKey = path => process.platform === "win32" ? path.toLowerCase() : path;
+
+async function readValidatedMigrationInventory(root, expectedSha256 = EXPECTED_MIGRATIONS_SHA256) {
+  try {
+    const realRoot = await realpath(root);
+    const source = resolve(realRoot, "supabase/migrations");
+    for (const path of [resolve(realRoot, "supabase"), source]) {
+      if ((await lstat(path)).isSymbolicLink() || pathKey(await realpath(path)) !== pathKey(path)) {
+        throw new Error("LOCAL_STACK_MIGRATION_SOURCE_LINK");
+      }
+    }
+    const entries = await readdir(source, { withFileTypes: true });
+    if (entries.some(entry => !entry.isFile() || !/^\d{4}_[A-Za-z0-9_]+\.sql$/.test(entry.name))) {
+      throw new Error("LOCAL_STACK_MIGRATION_ENTRY_INVALID");
+    }
+    const migrations = entries.map(entry => entry.name).sort();
+    if (migrations.length !== 35 || migrations.some((name, index) =>
+      !name.startsWith(`${String(index + 1).padStart(4, "0")}_`))) {
+      throw new Error("LOCAL_STACK_MIGRATION_SEQUENCE_INVALID");
+    }
+    if (migrations[33] !== "0034_verified_patient_upload_metadata.sql" ||
+        migrations[34] !== "0035_agenda_return_consistency.sql") {
+      throw new Error("LOCAL_STACK_MIGRATION_NAME_INVALID");
+    }
+    const hash = createHash("sha256");
+    const zero = Buffer.from([0]);
+    const contents = new Map();
+    for (const name of migrations) {
+      const path = join(source, name);
+      const info = await lstat(path);
+      if (info.isSymbolicLink() || !info.isFile() ||
+          pathKey(await realpath(path)) !== pathKey(path)) {
+        throw new Error("LOCAL_STACK_MIGRATION_ENTRY_INVALID");
+      }
+      const bytes = await readFile(path);
+      contents.set(name, bytes);
+      hash.update(name).update(zero).update(bytes).update(zero);
+    }
+    if (hash.digest("hex") !== expectedSha256) throw new Error("LOCAL_STACK_MIGRATION_DIGEST_MISMATCH");
+    return { migrations, contents };
+  } catch (error) {
+    if (error instanceof Error && /^LOCAL_STACK_MIGRATION_[A-Z_]+$/.test(error.message)) throw error;
+    throw new Error("LOCAL_STACK_MIGRATION_INVENTORY_UNAVAILABLE");
+  }
+}
+
+export async function validateMigrationInventory(root, expectedSha256 = EXPECTED_MIGRATIONS_SHA256) {
+  return (await readValidatedMigrationInventory(root, expectedSha256)).migrations;
+}
 
 export function projectIdForRoot(root) {
   const path = resolve(root);
@@ -101,6 +151,7 @@ export async function prepareLocalStack({ runId, env, execute, root, beforeBoots
   if (env.SUPABASE_TEST_HOMOLOGATION !== ACK) throw new Error("LOCAL_STACK_ACK_REQUIRED");
   if (!/^[A-Za-z0-9_.-]+$/.test(runId)) throw new Error("LOCAL_STACK_RUN_ID_INVALID");
   const realRoot = await realpath(root);
+  const { migrations, contents } = await readValidatedMigrationInventory(realRoot);
   const projectId = projectIdForRoot(realRoot);
   const workdir = resolve(realRoot, "artifacts/homologacao/local-stack");
   // Do not follow a junction/symlink into another workspace when initializing,
@@ -236,9 +287,7 @@ export async function prepareLocalStack({ runId, env, execute, root, beforeBoots
       if ((await lstat(join(migrationDirectory, name))).isSymbolicLink()) throw new Error("LOCAL_STACK_WORKDIR_SYMLINK");
       await rm(join(migrationDirectory, name));
     }
-    const migrations = (await readdir(resolve(root, "supabase/migrations"))).filter(name => /^\d{4}_.+\.sql$/.test(name)).sort();
-    if (migrations.length !== 33 || migrations.some((name, index) => !name.startsWith(String(index + 1).padStart(4, "0") + "_"))) throw new Error("LOCAL_STACK_MIGRATION_SEQUENCE_INVALID");
-    for (const name of migrations.slice(0, 29)) await copyFile(resolve(root, "supabase/migrations", name), join(migrationDirectory, name));
+    for (const name of migrations.slice(0, 29)) await writeFile(join(migrationDirectory, name), contents.get(name), { flag: "wx" });
     if (oldStatus.code !== 0) {
       const started = await cli(["start", "--exclude", "studio,postgres-meta,edge-runtime,imgproxy,realtime,logflare,vector,supavisor"], 300_000);
       if (started.code !== 0) throw new Error(/port is already allocated|address already in use|Bind for/i.test(started.stdout + started.stderr) ? "LOCAL_STACK_PORT_CONFLICT" : "LOCAL_STACK_START_FAILED");
@@ -254,7 +303,7 @@ export async function prepareLocalStack({ runId, env, execute, root, beforeBoots
     localEnv = mapLocalStatus(parseStatus(await cli(["status", "--output", "json"])), env);
     baseline = beforeBootstrap ? await beforeBootstrap(localEnv) : undefined;
     if (beforeBootstrap && baseline?.status !== "PASS") throw new Error("LOCAL_STACK_BASELINE_FAILED");
-    for (const name of migrations.slice(29)) await copyFile(resolve(root, "supabase/migrations", name), join(migrationDirectory, name));
+    for (const name of migrations.slice(29)) await writeFile(join(migrationDirectory, name), contents.get(name), { flag: "wx" });
     const applied = await cli(["migration", "up", "--local"], 180_000);
     if (applied.code !== 0) throw new Error("LOCAL_STACK_FINAL_MIGRATIONS_FAILED");
     const proof = new Client({ connectionString: localEnv.SUPABASE_TEST_DB_URL });

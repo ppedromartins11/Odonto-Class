@@ -54,9 +54,10 @@ especificacao aprovado (secao 4) - implementados incrementalmente.
 - Tabelas clinicas ficam separadas da agenda administrativa; o banco nao
   retorna evolucao/procedimentos a admin, recepcao ou outro dentista.
 
-## Itens de arquitetura ainda nao validados
+## Registro historico de validacao da Sprint 2
 
-`0001`, `0002` e `0003` estao aplicadas na homologacao ficticia. O lint SQL
-nao encontrou erros e as suites RLS/RPC por perfil passaram. O modelo atual
-nao representa multiplos papeis simultaneos; por isso administrador puro nao
-recebe acesso clinico.
+Naquela etapa, `0001`, `0002` e `0003` foram registradas como aplicadas na
+homologacao ficticia; lint SQL e suites RLS/RPC por perfil passaram. Esse
+registro nao comprova o estado remoto atual. O modelo daquela etapa nao
+representava multiplos papeis simultaneos; administrador puro nao recebia
+acesso clinico.

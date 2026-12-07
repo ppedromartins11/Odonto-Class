@@ -1,31 +1,14 @@
 # Arquitetura de agentes Codex — Odonto Class
 
-## Diagnóstico que orientou a divisão
+## Uso desta configuração
 
-O código é um monólito Next.js 16/React 19/TypeScript com App Router: páginas e componentes em `app/`, Server Actions/Route Handlers em `app/`, regras e clientes Supabase em `lib/`. `supabase/migrations/` contém 0001–0031; o banco concentra RLS, RPCs e integridade. Há testes Vitest unitários junto aos módulos e em `tests/`; `tests/integration/` usa ambiente Supabase fictício. `.github/workflows/ci.yml` roda lint, typecheck, unitários e build em push/PR para `main`; a integração é opt-in via `workflow_dispatch`. `package.json` também expõe scripts de seed/homologação/cleanup que podem escrever remotamente e nunca devem ser executados como teste rotineiro.
+O monólito Next.js separa UI, aplicação e banco Supabase. As fronteiras de autorização entre servidor, Auth e Postgres justificam especialistas distintos para backend, database e revisão de segurança. O lead conserva as decisões de escopo e arquitetura. Versões, migrations e comandos devem ser conferidos no checkout; sua presença local não prova o estado remoto. `CLAUDE.md` é uma ponte legada para `AGENTS.md`.
 
-Os domínios implementados incluem Auth/usuários, pacientes, agenda/atendimentos, documentos/PDF/Storage, tarefas/retornos, orçamentos/tratamentos/financeiro e estoque/lotes/validade/esterilização. A fronteira técnica mais arriscada é autorização entre aplicação, Auth e Postgres. Por isso backend, banco e revisão de segurança são papéis distintos. Análise de domínio e arquitetura ficam com o lead, evitando um oitavo papel que participaria de quase toda tarefa.
-
-Não havia `AGENTS.md` na raiz. `CLAUDE.md` já reúne muitas regras semelhantes e começa com o título “AGENTS.md”, mas não é o arquivo de descoberta padrão do Codex. Não foi modificado porque já contém trabalho local preexistente. `README.md`, `docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md` e documentos de sprint guardam snapshots com status de migrations em momentos distintos; use-os como contexto, não como prova do estado remoto atual. A informação operacional recebida nesta tarefa é 0030 aplicada em homologação e 0031 ainda bloqueada, sem consulta remota nesta rodada.
-
-## Mecanismo real e descoberta
-
-Nesta instalação, `codex --version` retornou **0.160.0**, `multi_agent` e `worktrees` aparecem estáveis em `codex features list`. A [documentação oficial de subagentes](https://learn.chatgpt.com/docs/agent-configuration/subagents) especifica arquivos TOML de projeto em `.codex/agents/` com `name`, `description` e `developer_instructions`. Codex usa a descrição para escolher o papel e carrega o TOML como camada de configuração do subagente. Não fixamos modelo nem custo por agente; eles herdam as escolhas da sessão. O `security_reviewer` usa `sandbox_mode = "read-only"`; as proibições operacionais dos demais estão nas instruções, pois um arquivo de prompt não substitui controles de permissão do ambiente.
-
-O [AGENTS.md oficial](https://learn.chatgpt.com/docs/agent-configuration/agents-md) é lido na abertura da sessão a partir da raiz até o diretório corrente. O arquivo raiz contém normas comuns e o lead; não foram criados `AGENTS.md` por pasta porque os papéis são transversais e isso duplicaria regras. Abra uma nova sessão Codex após adicionar/alterar essas instruções para assegurar sua carga. Em clientes que não carreguem agentes TOML do projeto, o lead pode delegar com o contrato do papel copiado no handoff; não presuma que o nome do papel ativou um TOML nesse cliente. Configurações de permissão/sandbox da sessão principal podem prevalecer sobre a configuração de um subagente; confira o modo efetivo antes de uma revisão sensível.
-
-Não é necessário `.codex/config.toml` para descobrir os agentes; a pasta oficial basta. Não foram criados skills ou plugins: este trabalho define papéis persistentes, não procedimentos acionados por uma habilidade específica. Para tarefas locais que peçam subagentes, o lead solicita os papéis por nome. No CLI interativo, `/agent` permite acompanhar threads. O [suporte oficial a worktrees](https://learn.chatgpt.com/docs/environments/git-worktrees) e `codex --worktree` existem, mas um worktree é opção de isolamento deliberada, não requisito de cada tarefa.
+Os papéis estão em `.codex/agents/*.toml` e são acionados conforme a tarefa, não por padrão. A descrição do papel não concede privilégios; confirme as permissões efetivas da sessão, especialmente no `security_reviewer`. Abra uma nova sessão após alterar instruções para assegurar sua carga. Um worktree é opcional para trilhas realmente isoladas, sem autorizar commit, merge, push ou operações remotas.
 
 ## Sete papéis, seis especialistas
 
-O `qa` também responde por homologação, integração, regressão, concorrência,
-validação de migrations, cleanup/proof e release gates. Consulta `database` e
-`security_reviewer`; a revisão final independente usa o revisor existente, e
-`release` cuida da fronteira operacional. Nenhum novo papel foi necessário.
-Veja [HOMOLOGATION.md](HOMOLOGATION.md) para o procedimento atual. Status de
-migrations nas seções históricas abaixo não substitui consulta atual: nesta
-tarefa o solicitante informou 0030/0031 aplicadas em homologação, ainda sujeitas
-à confirmação read-only pelo novo checkpoint.
+`qa` cobre regressão, aceite e testes; `release` cuida dos gates operacionais. Consulte [HOMOLOGATION.md](HOMOLOGATION.md) apenas em tarefas de homologação ou release, sem tratar registros históricos como confirmação remota atual.
 
 | Papel | Quando entra | Fronteira principal | Saída esperada |
 | --- | --- | --- | --- |
@@ -38,6 +21,30 @@ tarefa o solicitante informou 0030/0031 aplicadas em homologação, ainda sujeit
 | **release** | CI, ambiente, compatibilidade, rollout | Planeja/valida localmente; não faz operação remota sem instrução explícita | Gates, sequência e comandos revisáveis |
 
 Cada TOML define missão, acionamento e exclusão, arquivos típicos, entrada, saída, ações permitidas/proibidas, escalonamento e critério de conclusão. Papéis descrevem responsabilidade, não concessão de privilégio: todos obedecem ao pedido do usuário, a `AGENTS.md` e às permissões reais da sessão.
+
+## Acionamento seletivo de skills
+
+Leia a descrição da skill para decidir se ela se aplica; carregue o `SKILL.md` principal e referências adicionais somente quando necessárias. O catálogo de arquivos não equivale a conteúdo integral carregado na conversa. Sem telemetria de acionamento, não classifique uma skill como inútil nem a exclua.
+
+| Tarefa | Skill principal | Complemento somente se necessário |
+| --- | --- | --- |
+| QA visual em navegador | `agent-browser` | `web-design-guidelines` para auditoria de acessibilidade/UX |
+| Revisão de interface existente | `web-design-guidelines` | `ui-ux-pro-max` para decisão de design mais ampla |
+| Novo design ou sistema visual | `ui-ux-pro-max` | `design-system` se houver trabalho real em tokens |
+| Desempenho React/Next.js | `vercel-react-best-practices` | `vercel-composition-patterns` se a API de componentes for o problema |
+| Supabase/Auth/Storage | `supabase` | `supabase-postgres-best-practices` quando houver trabalho em SQL/Postgres |
+
+Reutilize `components/ui/` e os estilos do projeto. `ui-styling` pressupõe shadcn/Radix, ausentes das dependências diretas; não adicione essa stack só porque a skill a recomenda. Skills de marca, banners e slides continuam disponíveis para pedidos desses artefatos, sem entrar no fluxo comum de implementação. O roteiro de QA visual fica em [TESTING.md](TESTING.md).
+
+## Medição leve em tarefas futuras
+
+Use as próximas três tarefas elegíveis: uma de UI/responsividade, uma de backend
+com testes locais e uma de banco/RLS em revisão local. Registre no relatório da
+própria tarefa, sem ferramenta nova: tokens de entrada/saída somente se o Codex
+os informar; skills realmente carregadas; agentes acionados; tentativas ou
+correções; testes executados; duração somente se houver medição confiável; e
+resultado funcional com suas limitações. Compare as três tarefas após a entrega,
+sem usar contagem de arquivos de skills como substituto para consumo de tokens.
 
 ## Seleção e fluxo
 
@@ -85,11 +92,3 @@ Revisão independente é obrigatória para Auth/MFA, RLS, migrations, SQL privil
 ## Fronteira de release
 
 `npm test` é unitário pelo `vitest.config.mts`; `npm run test:integration` é opt-in e carrega ambiente de teste com acesso ao Supabase. Scripts `seed:homologacao`, `cleanup:homologacao` e `homologate:0030:*` também têm potencial de mutação. Nunca execute esses comandos como parte automática de validação local. Migrations aplicadas são imutáveis; 0031 não deve ser aplicada até que a homologação exigida a desbloqueie. Antes de qualquer operação remota, o lead/release confirma ambiente, impacto, pré-condições e autorização explícita para a ação concreta. Git commit/push/merge e Production também são passos separados.
-
-## Prompts prontos para o agente principal
-
-1. “Implemente o próximo módulo do MVP após conferir código, requisitos e pendências. Crie ExecPlan se envolver vários domínios; delegue só trilhas independentes. Faça apenas alterações locais.”
-2. “Corrija o bug descrito abaixo, identifique a causa no fluxo real, acrescente regressão significativa e peça revisão independente se afetar autorização.”
-3. “Faça uma auditoria read-only das policies RLS de documentos clínicos e mostre cenários permitidos/negados com evidências, sem alterar banco.”
-4. “Melhore a interface de [tela] mantendo Server Actions, Auth e regras de negócio; valide desktop, mobile e acessibilidade.”
-5. “Prepare a próxima release: compare código e migrations com o ambiente autorizado, liste gates, testes e comandos revisáveis; não execute deploy nem migrations.”

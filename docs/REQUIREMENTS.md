@@ -90,7 +90,9 @@ Administrador puro e recepcao nao recebem conteudo clinico.
 
 - **RF-10/RF-11**: atestado e declaracao gerados no servidor como PDF e gravados no historico do paciente; sem HTML arbitrario nem URL publica persistida.
 - **RF-12**: dentista cria retorno do atendimento proprio; recepcao/admin vinculam o novo agendamento e o retorno e concluido quando a consulta vinculada e atendida.
-- **RF-13**: tarefas simples com titulo, prazo, responsavel e vinculos opcionais, sem recorrencia ou kanban.
+- **RF-13**: tarefas simples com titulo, prazo, responsavel e vinculos opcionais,
+  sem recorrencia. O checkout organiza tarefas em Kanban (`app/(app)/tarefas` e
+  migration `0027`); isso nao comprova aplicacao remota.
 - **RF-19**: arquivos privados PDF/JPEG/PNG ate 10 MiB, com categoria administrativa/clinica, path UUID e acesso autorizado por perfil/vinculo.
 
 ## Sprint 10 - Orcamentos
@@ -147,8 +149,7 @@ PAV-01/PAV-02 em `docs/DECISIONS.md`.
 
 ## Pontos a validar (PAV) que afetam requisitos
 
-Lista completa e atualizada em `docs/DECISIONS.md`. Os que ja foram
-resolvidos (PAV-09 a PAV-17) estao registrados como decisao aprovada em
-`CLAUDE.md`. Os que permanecem abertos (PAV-01 a PAV-08, PAV-18 a
-PAV-21) devem ser confirmados com a clinica antes das sprints que os
-afetam.
+Consulte `docs/DECISIONS.md` para decisões aprovadas e pontos ainda abertos.
+Listas de PAV em registros de sprint ou instruções legadas representam o
+momento em que foram escritas; confirme o estado atual antes de decidir uma
+regra de negócio.
