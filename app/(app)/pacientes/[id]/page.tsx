@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
+import { QuickActions, patientActions } from "@/components/ui/QuickActions";
 import { ToothChips } from "@/components/clinical/ToothChips";
 import { requireUser } from "@/lib/auth/session";
 import { formatClinicDate, formatClinicTime, todayInClinic } from "@/lib/agenda/dates";
@@ -88,7 +89,7 @@ function CardTitle({ title, icon: Icon, action, tone = "text-primary" }: { title
 }
 
 function SummaryMetric({ label, value, detail, icon: Icon, tone = "text-primary" }: { label: string; value: string | number; detail: string; icon: LucideIcon; tone?: string }) {
-  return <article className="rounded-lg border border-border bg-card p-3.5"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p><p className="mt-1 truncate text-lg font-semibold text-foreground">{value}</p><p className="mt-0.5 truncate text-xs text-muted-foreground">{detail}</p></div><Icon className={`h-4 w-4 shrink-0 ${tone}`} /></div></article>;
+  return <article className="rounded-lg border border-border bg-card p-3.5"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-medium tracking-wide text-muted-foreground">{label}</p><p className="mt-1 break-words text-lg font-semibold text-foreground">{value}</p><p className="mt-0.5 break-words text-xs text-muted-foreground">{detail}</p></div><Icon className={`h-4 w-4 shrink-0 ${tone}`} /></div></article>;
 }
 
 function SectionTitle({ title, detail, action }: { title: string; detail?: string; action?: React.ReactNode }) {
@@ -170,17 +171,17 @@ export default async function PatientPage({ params, searchParams }: { params: Pr
 
   return (
     <div className="-m-3 min-h-[calc(100vh-3.5rem)] bg-card sm:-m-6">
-      <header className="sticky top-14 z-[5] border-b border-border bg-card/95 px-4 pb-0 pt-4 shadow-sm backdrop-blur sm:px-6 sm:pt-5">
+      <header className="border-b border-border bg-card px-4 pb-0 pt-4 shadow-sm sm:px-6 sm:pt-5">
         <Link href="/pacientes" className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-primary">
           <ArrowLeft className="h-3.5 w-3.5" /> Voltar para pacientes
         </Link>
 
         <div className="mt-4 flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-blue-50 text-base font-medium text-primary">{initials(patient.nome)}</div>
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-accent text-base font-medium text-primary">{initials(patient.nome)}</div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="truncate text-xl font-medium text-foreground">{patient.nome}</h1>
+                <h1 className="min-w-0 break-words text-xl font-semibold text-foreground">{patient.nome}</h1>
                 <Badge tone={patient.ativo ? "success" : "neutral"}>{patient.ativo ? "Ativo" : "Inativo"}</Badge>
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground">{ageInYears !== null ? `${ageInYears} anos · ` : ""}Paciente desde {patientSince(patient.created_at)}</p>
@@ -188,31 +189,46 @@ export default async function PatientPage({ params, searchParams }: { params: Pr
                 <span className="inline-flex items-center gap-1"><Phone className="h-3.5 w-3.5" />{patient.telefone_contato ?? "Telefone não informado"}</span>
                 {patient.documento_identificacao && <span className="inline-flex items-center gap-1"><IdCard className="h-3.5 w-3.5" />{patient.documento_identificacao}</span>}
               </div>
-              {isDentist && clinicalAlerts?.alergias && <p className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-amber-700"><AlertTriangle className="h-3.5 w-3.5" />Alergia: {clinicalAlerts.alergias}</p>}
+              
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 xl:justify-end">
-            {canSchedule && <Link href={`/agenda/novo?paciente=${patient.id}`} className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90"><CalendarPlus className="h-4 w-4" /> Nova consulta</Link>}
+            {canSchedule && <Link href={`/agenda/novo?paciente=${patient.id}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90"><CalendarPlus className="h-4 w-4" /> Nova consulta</Link>}
             {patient.ativo && isDentist && !activeAttendance && <DirectAttendanceButton patientId={patient.id} />}
-            {patient.ativo && isDentist && activeAttendance && <Link href={`/atendimentos/${activeAttendance.id}`} className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90"><Stethoscope className="h-4 w-4" /> Registrar evolução</Link>}
-            {patient.ativo && isDentist && activeAttendance && <Link href={`/atendimentos/${activeAttendance.id}#procedimentos`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-secondary/70 px-3 text-sm font-medium text-foreground hover:bg-secondary"><Activity className="h-4 w-4" /> Adicionar procedimento</Link>}
-            {patient.ativo && <Link href={`/documentos/novo?paciente=${patient.id}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-secondary/70 px-3 text-sm font-medium text-foreground hover:bg-secondary"><FileText className="h-4 w-4" /> Documento</Link>}
-            <Link href={`/pacientes/${patient.id}/editar`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border bg-secondary/70 px-3 text-sm font-medium text-foreground hover:bg-secondary"><FilePenLine className="h-4 w-4" /> Editar</Link>
+            {patient.ativo && isDentist && activeAttendance && <Link href={`/atendimentos/${activeAttendance.id}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground shadow-sm hover:bg-primary/90"><Stethoscope className="h-4 w-4" /> Registrar evolução</Link>}
+            {patient.ativo && isDentist && activeAttendance && <Link href={`/atendimentos/${activeAttendance.id}#procedimentos`} className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border bg-secondary/70 px-3 text-sm font-medium text-foreground hover:bg-secondary"><Activity className="h-4 w-4" /> Adicionar procedimento</Link>}
+            {patient.ativo && <Link href={`/documentos/novo?paciente=${patient.id}`} className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border bg-secondary/70 px-3 text-sm font-medium text-foreground hover:bg-secondary"><FileText className="h-4 w-4" /> Documento</Link>}
+            <Link href={`/pacientes/${patient.id}/editar`} className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-border bg-secondary/70 px-3 text-sm font-medium text-foreground hover:bg-secondary"><FilePenLine className="h-4 w-4" /> Editar</Link>
             {user.perfil === "administrador" && <PatientStatusControl patientId={patient.id} active={patient.ativo} />}
           </div>
         </div>
 
         {!patient.ativo && <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">Este paciente está inativo. O registro permanece preservado e pode ser reativado por um administrador.</div>}
 
-        <nav className="mt-6 flex gap-0 overflow-x-auto" aria-label="Seções da ficha do paciente">
-          {tabs.map((tab) => <Link key={tab.value} href={`/pacientes/${patient.id}?aba=${tab.value}`} className={`whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium transition-colors ${activeTab === tab.value ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:border-border hover:text-foreground"}`}>{tab.label}</Link>)}
+        {isDentist && clinicalAlerts && clinicalAlertCount > 0 && (
+          <section aria-labelledby="patient-safety-title" className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-900">
+            <h2 id="patient-safety-title" className="flex items-center gap-2 text-sm font-semibold"><AlertTriangle aria-hidden="true" className="h-5 w-5 shrink-0" /> Informações clínicas importantes</h2>
+            <p className="mt-1 text-sm">Revise estas informações antes do atendimento.</p>
+            <dl className="mt-3 grid gap-3 text-sm md:grid-cols-3">
+              {clinicalAlerts.alergias && <div className="min-w-0"><dt className="font-semibold">Alergias</dt><dd className="mt-1 whitespace-pre-wrap break-words">{clinicalAlerts.alergias}</dd></div>}
+              {clinicalAlerts.intolerancias && <div className="min-w-0"><dt className="font-semibold">Intolerâncias</dt><dd className="mt-1 whitespace-pre-wrap break-words">{clinicalAlerts.intolerancias}</dd></div>}
+              {clinicalAlerts.medicamentos_em_uso && <div className="min-w-0"><dt className="font-semibold">Medicamentos em uso</dt><dd className="mt-1 whitespace-pre-wrap break-words">{clinicalAlerts.medicamentos_em_uso}</dd></div>}
+            </dl>
+            <Link href={`/pacientes/${patient.id}?aba=visao-geral#informacoes-clinicas`} className="mt-2 inline-flex min-h-11 items-center font-medium underline underline-offset-4 text-sm">Revisar informações clínicas</Link>
+          </section>
+        )}
+
+        <p className="mt-4 text-xs text-muted-foreground lg:hidden">Deslize as seções para encontrar mais opções.</p>
+        <nav className="mt-2 flex gap-0 overflow-x-auto lg:mt-6" aria-label="Seções da ficha do paciente">
+          {tabs.map((tab) => <Link key={tab.value} href={`/pacientes/${patient.id}?aba=${tab.value}`} aria-current={activeTab === tab.value ? "page" : undefined} className={`inline-flex min-h-11 items-center whitespace-nowrap border-b-2 px-3 py-3 text-sm font-medium transition-colors ${activeTab === tab.value ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:border-border hover:text-foreground"}`}>{tab.label}</Link>)}
         </nav>
       </header>
 
-      <main className="bg-slate-50/70 px-4 py-5 sm:px-6">
+      <div className="bg-background px-4 py-5 sm:px-6">
         {activeTab === "visao-geral" && (
-          <div className="space-y-4">
+          <div className="space-y-5">
+            <QuickActions title="Ações do paciente" description="Continue o trabalho sem precisar selecionar o paciente novamente." actions={patientActions(user.perfil, patient.id, patient.ativo)} headingId="patient-quick-actions" />
             <section className={`grid gap-3 sm:grid-cols-2 ${isDentist ? "xl:grid-cols-6" : "xl:grid-cols-3"}`} aria-label="Resumo rápido do paciente">
               <SummaryMetric label="Próxima consulta" value={nextAppointment ? formatClinicDate(nextAppointment.inicio, { dateStyle: "short" }) : "—"} detail={nextAppointment ? `${formatClinicTime(nextAppointment.inicio)} · ${nextAppointment.profissional_nome}` : "Nenhuma agendada"} icon={CalendarDays} />
               <SummaryMetric label="Última consulta" value={lastAppointment ? formatClinicDate(lastAppointment.inicio, { dateStyle: "short" }) : "—"} detail={lastAppointment ? STATUS_LABEL[lastAppointment.status] : "Sem histórico"} icon={Clock3} tone="text-slate-500" />
@@ -236,7 +252,7 @@ export default async function PatientPage({ params, searchParams }: { params: Pr
                     </dl>
                     <div className="mt-1 flex justify-end"><Link href={`/agenda?data=${today}`} className="text-xs font-medium text-primary hover:underline">Ver na agenda</Link></div>
                   </div>
-                ) : <div className="mt-4"><Empty>Nenhuma consulta futura visível.</Empty></div>}
+                ) : <div className="mt-4 space-y-3"><Empty>Nenhuma consulta futura visível.</Empty>{canSchedule && <Link href={`/agenda/novo?paciente=${patient.id}`} className="inline-flex min-h-11 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90">Agendar consulta</Link>}</div>}
               </section>
 
               <section className="rounded-lg border border-border bg-card p-5">
@@ -255,7 +271,7 @@ export default async function PatientPage({ params, searchParams }: { params: Pr
 
             <aside className="space-y-4">
               {isDentist && clinicalAlerts ? (
-                <section className="rounded-lg border border-border bg-card p-5">
+                <section id="informacoes-clinicas" className="scroll-mt-20 rounded-lg border border-border bg-card p-5">
                   <CardTitle title="Informações clínicas" icon={AlertTriangle} tone="text-amber-600" />
                   <div className="mt-4 space-y-3">
                     {clinicalAlerts.alergias && <div className="flex gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800"><AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span><strong>Alergia:</strong> {clinicalAlerts.alergias}</span></div>}
@@ -403,7 +419,7 @@ export default async function PatientPage({ params, searchParams }: { params: Pr
             description="Documentos operacionais sem conteúdo clínico, protegidos por download autorizado."
           />
         )}
-      </main>
+      </div>
     </div>
   );
 }

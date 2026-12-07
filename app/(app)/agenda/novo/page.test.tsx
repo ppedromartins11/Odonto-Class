@@ -12,6 +12,7 @@ vi.mock("../AppointmentForm", () => ({ AppointmentForm: ({ returnId, requestId, 
 vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("NOT_FOUND"); }, redirect: () => { throw new Error("REDIRECT"); } }));
 
 import NewAppointmentPage from "./page";
+import { AppointmentForm } from "../AppointmentForm";
 
 const returnId = "11111111-1111-4111-8111-111111111111";
 const patientId = "22222222-2222-4222-8222-222222222222";
@@ -59,7 +60,10 @@ describe("nova consulta a partir de retorno", () => {
     const samePatient = await NewAppointmentPage({ searchParams: Promise.resolve({ retorno: otherReturnId }) });
     mocks.getReturn.mockResolvedValueOnce({ id: otherReturnId, paciente_id: otherPatientId, status: "pendente", agendamento_id: null });
     const otherPatient = await NewAppointmentPage({ searchParams: Promise.resolve({ retorno: otherReturnId }) });
-    const form = (page: Awaited<ReturnType<typeof NewAppointmentPage>>) => page.props.children[1];
+    const form = (page: Awaited<ReturnType<typeof NewAppointmentPage>>) => page.props.children.find((child: { type?: unknown }) => child?.type === AppointmentForm);
+    expect(form(first)).toBeDefined();
+    expect(form(samePatient)).toBeDefined();
+    expect(form(otherPatient)).toBeDefined();
     expect(form(first).key).not.toBe(form(samePatient).key);
     expect(form(samePatient).key).not.toBe(form(otherPatient).key);
     expect(form(first).props.requestId).not.toBe(form(samePatient).props.requestId);
