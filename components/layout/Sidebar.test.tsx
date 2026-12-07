@@ -79,3 +79,13 @@ describe("navegação agrupada e compacta", () => {
     expect(html).not.toContain("Navegação móvel");
   });
 });
+
+describe("ajuda permanente", () => {
+  it("oferece ajuda em desktop e no drawer para todos os perfis", () => {
+    for (const perfil of ["administrador", "dentista", "recepcao"] as const) {
+      const html = renderToStaticMarkup(<Sidebar usuario={{ ...usuario, perfil }} collapsed onToggleCollapsed={() => {}} menuOpen onMenuOpenChange={() => {}} />);
+      expect(html.match(/href="\/ajuda"/g)).toHaveLength(2);
+      expect(html).toContain('aria-label="Ajuda"');
+    }
+  });
+});

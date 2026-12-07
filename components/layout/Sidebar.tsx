@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Boxes, CalendarDays, CheckSquare, ChevronDown, ChevronLeft, ChevronRight,
+  BookOpen, Boxes, CalendarDays, CheckSquare, ChevronDown, ChevronLeft, ChevronRight,
   ClipboardList, DollarSign, FileText, LayoutDashboard, RotateCcw,
   ShieldCheck, Users, Wrench, X, RefreshCw, UserCog,
 } from "lucide-react";
@@ -49,7 +49,8 @@ export function visibleNavigation(perfil: UsuarioAtual["perfil"]) {
 }
 
 type NavigationGroup = ReturnType<typeof visibleNavigation>[number];
-type NavigationItem = NavigationGroup["items"][number];
+const HELP_ITEM = { href: "/ajuda", label: "Ajuda", icon: BookOpen } as const;
+type NavigationItem = NavigationGroup["items"][number] | typeof HELP_ITEM;
 
 function NavigationLink({ item, active, compact, onNavigate, onShowTooltip, onHideTooltip }: {
   item: NavigationItem;
@@ -193,6 +194,7 @@ export function Sidebar({ usuario, collapsed, onToggleCollapsed, menuOpen: drawe
         </nav>
 
         <div className="hidden border-t border-sidebar-border p-2 md:block">
+          <NavigationLink item={HELP_ITEM} active={isCurrentPath(pathname, HELP_ITEM.href)} compact={collapsed} onShowTooltip={showTooltip} onHideTooltip={() => setTooltip(null)} />
           <button type="button" onClick={() => { setTooltip(null); onToggleCollapsed(); }} aria-label={collapsed ? "Expandir menu lateral" : "Recolher menu lateral"} aria-expanded={!collapsed} className="flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-sm text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
             {collapsed ? <ChevronRight aria-hidden="true" className="h-[18px] w-[18px] shrink-0" /> : <ChevronLeft aria-hidden="true" className="h-[18px] w-[18px] shrink-0" />}
             <span className="sidebar-link__label truncate">Recolher menu</span>
@@ -214,6 +216,9 @@ export function Sidebar({ usuario, collapsed, onToggleCollapsed, menuOpen: drawe
               if (!items.length) return null;
               return <div key={group.id} className="mb-4"><p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{group.label}</p><div className="space-y-0.5">{items.map((item) => <NavigationLink key={item.href} item={item} active={isCurrentPath(pathname, item.href)} compact={false} onNavigate={() => { closeDrawer(); window.requestAnimationFrame(() => document.getElementById("main-content")?.focus()); }} />)}</div></div>;
             })}
+            <div className="border-t border-sidebar-border pt-3">
+              <NavigationLink item={HELP_ITEM} active={isCurrentPath(pathname, HELP_ITEM.href)} compact={false} onNavigate={() => { closeDrawer(); window.requestAnimationFrame(() => document.getElementById("main-content")?.focus()); }} />
+            </div>
           </nav>
         </section>
       </div>

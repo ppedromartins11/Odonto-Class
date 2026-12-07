@@ -2,6 +2,7 @@ import Link from "next/link";
 import { AlertTriangle, ArrowRight, CalendarDays, CheckSquare, Clock3, DollarSign, RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { QuickActions, dashboardActions } from "@/components/ui/QuickActions";
+import { WelcomeGuide } from "@/components/help/WelcomeGuide";
 import { requireUser } from "@/lib/auth/session";
 import { addDays, formatClinicDate, formatClinicTime, todayInClinic } from "@/lib/agenda/dates";
 import { listActiveProfessionals, listAgenda } from "@/lib/agenda/queries";
@@ -115,6 +116,8 @@ export default async function DashboardPage() {
         <p className="mt-1 text-sm text-muted-foreground">{user.perfil === "dentista" ? "Acompanhe sua agenda e os atendimentos de hoje." : "Organize os atendimentos e as pendências da clínica."}</p>
         <p className="mt-1 text-xs text-muted-foreground">{formatClinicDate(today, { weekday: "long", day: "2-digit", month: "long" })}</p>
       </header>
+
+      <WelcomeGuide userId={user.id} role={user.perfil} />
 
       <QuickActions title="O que você precisa fazer?" description="Acesse as atividades mais frequentes do seu perfil." actions={dashboardActions(user.perfil)} headingId="dashboard-quick-actions" />
 
