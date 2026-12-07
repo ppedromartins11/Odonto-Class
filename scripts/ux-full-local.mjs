@@ -197,12 +197,19 @@ async function main() {
       return context;
     }
     async function checkFit(page, path, role) {
+      // Measure after responsive styles, fonts and layout frames settle.
+      // Do not hide or tolerate persistent document overflow.
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
       const layout = await page.evaluate(() => ({
         viewport: innerWidth, document: document.documentElement.scrollWidth,
-        overflowing: Array.from(document.querySelectorAll("#main-content *")).filter(el => {
+        overflowing: Array.from(document.querySelectorAll("body *")).filter(el => {
           const box = el.getBoundingClientRect();
-          return box.right > innerWidth + 2 && !el.closest(".overflow-x-auto, .overflow-auto, [inert]");
-        }).slice(0, 5).map(el => ({ tag: el.tagName, classes: String(el.className).slice(0, 160) })),
+          return box.width > 0 && (box.right > innerWidth + 2 || el.scrollWidth > el.clientWidth + 2) &&
+            !el.closest(".overflow-x-auto, .overflow-auto, [inert]");
+        }).slice(0, 10).map(el => ({ tag: el.tagName, classes: String(el.className).slice(0, 160), right: Math.round(el.getBoundingClientRect().right), scroll: el.scrollWidth, client: el.clientWidth })),
       }));
       if (layout.document > layout.viewport + 1) {
         const label = path.split("?")[0].replace(/\/[0-9a-f-]{36}/g, "/fixture");
