@@ -1,3 +1,4 @@
+import { WorkflowTip } from "../../../../components/help/WorkflowTip";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
@@ -20,6 +21,7 @@ export default async function NewPatientPage() {
           Cadastre apenas as informações disponíveis neste momento.
         </p>
       </div>
+      <WorkflowTip><p>Busque primeiro pelo nome ou telefone para evitar registros duplicados. Somente o nome completo é obrigatório; informe os demais dados disponíveis sem inventar informações.</p></WorkflowTip>
       <PatientForm mode="create" canEditClinical={user.perfil === "dentista"} />
     </div>
   );

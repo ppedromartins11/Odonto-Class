@@ -1,3 +1,4 @@
+import { WorkflowTip } from "../../../../components/help/WorkflowTip";
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
@@ -41,6 +42,7 @@ export default async function NewAppointmentPage({ searchParams }: { searchParam
   return (
     <div className="mx-auto max-w-3xl space-y-5">
       <div><Link href="/agenda" className="mb-3 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"><ChevronLeft className="h-3.5 w-3.5" /> Voltar para agenda</Link><h1 className="text-2xl font-medium">Novo agendamento</h1><p className="mt-0.5 text-sm text-muted-foreground">Selecione paciente, profissional e intervalo.</p></div>
+      <WorkflowTip><p>Selecione o paciente na lista, escolha o profissional e confira as datas e horários de início e fim no fuso da clínica. Depois de salvar, confira o registro na agenda.</p></WorkflowTip>
       <AppointmentForm key={`${returnId ?? "none"}:${patientId ?? "none"}`} professionals={professionals} patient={patient} defaultStart={`${date}T09:00`} defaultEnd={`${date}T10:00`} returnId={returnId ?? null} requestId={randomUUID()} />
     </div>
   );
