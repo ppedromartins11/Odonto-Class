@@ -88,6 +88,43 @@ export function functionCatalogDiff(expected, observed) {
   return { expectedCount: expected.length, observedCount: observed.length, differenceCount: entries.length, differences: entries.slice(0, 40), truncated: entries.length > 40 };
 }
 
+// Strictly limited metadata diagnostics; never print policy expressions or constraint definitions.
+function safeAcl(value) {
+  if (value === null) return null;
+  return typeof value === 'string' && /^\{(?:[a-zA-Z0-9_]*=[a-zA-Z*]*\/[a-zA-Z0-9_]+(?:,[a-zA-Z0-9_]*=[a-zA-Z*]*\/[a-zA-Z0-9_]+)*)?\}$/.test(value) ? value : 'REDACTED';
+}
+function aclOrderOnly(a,b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || safeAcl(a) === 'REDACTED' || safeAcl(b) === 'REDACTED') return false;
+  return same(a.slice(1,-1).split(','),b.slice(1,-1).split(','));
+}
+function detailRows(expected, observed, keys) {
+  const id = (r) => JSON.stringify(keys.map(k=>r[k]));
+  const clean = (r) => Object.fromEntries(keys.filter(k=>k!=='args').map(k=>[k,typeof r[k]==='string' && /^[a-zA-Z0-9_]{1,63}$/.test(r[k])?r[k]:'REDACTED']));
+  const left = new Map(expected.map(r=>[id(r),r])), right = new Map(observed.map(r=>[id(r),r]));
+  const diffs = [];
+  for(const [k,a] of left) {
+    const b=right.get(k);
+    if(!b) { diffs.push({...clean(a),fields:['missing']}); continue; }
+    const fields = [...new Set([...Object.keys(a),...Object.keys(b)])].filter(k=>!same(a[k],b[k]));
+    if(fields.length) {
+      const d={...clean(a),fields};
+      if(fields.includes('acl')) d.acl={expected:safeAcl(a.acl),observed:safeAcl(b.acl),orderOnly:aclOrderOnly(a.acl,b.acl)};
+      if(fields.includes('validated')) d.validated={expected:a.validated,observed:b.validated};
+      diffs.push(d);
+    }
+  }
+  for(const [k,b] of right) if(!left.has(k)) diffs.push({...clean(b),fields:['extra']});
+  return {expectedCount:expected.length,observedCount:observed.length,differenceCount:diffs.length,sample:diffs.slice(0,5),aclOrderOnlyCount:diffs.filter(d=>d.fields.length===1&&d.acl?.orderOnly).length};
+}
+function catalogDetails(source, actual) {
+  const keys={functions:['name','args'],policies:['table','name'],tableGrants:['table','grantee','privilege','grantable'],constraints:['table','name']};
+  const out={};
+  for(const [name,id] of Object.entries(keys)) if(!same(source[name],actual[name])) out[name]=detailRows(source[name],actual[name],id);
+  const managed={tables:['schema','name'],policies:['schema','table','name'],tableGrants:['schema','table','grantee','privilege','grantable'],schemaGrants:['schema'],functionGrants:['schema','name','args']};
+  for(const [name,id] of Object.entries(managed)) if(!same(source.managedSecurity[name],actual.managedSecurity[name])) (out.managedSecurity??={})[name]=detailRows(source.managedSecurity[name],actual.managedSecurity[name],id);
+  return out;
+}
+
 export function validateBackupManifest(manifest) {
   if (manifest.sourceProjectRef !== 'sqouddqzpmkofenyufuj' || manifest.authBackupStrategy !== 'REDUCED AUTH BACKUP' || manifest.migrationMax !== EXPECTED_MAX || manifest.migrationCount !== EXPECTED_COUNT || manifest.tlsMode !== 'verify-full' || manifest.connectionMode !== 'SESSION_POOLER') fail('DATABASE_BACKUP_GATE_MISMATCH');
   if (!Array.isArray(manifest.files) || manifest.files.length !== 3 || new Set(manifest.files.map((entry) => entry.filename)).size !== 3) fail('DATABASE_FILE_SET_MISMATCH');
@@ -288,7 +325,16 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
       if (!matches) mismatchedKeys.push(key);
     }
     if (mismatchedKeys.length) {
-      result.catalogDiagnostic = { mismatchedKeys };
+      result.catalogDiagnostic = { mismatchedKeys, details: catalogDetails(evidence.source, actualCatalog) };
+      // Same local database; match the source connection's postgres role for visibility diagnostics.
+      // Keep the original gate unchanged until equivalence is independently reviewed.
+      try {
+        const postgresCatalog = await query(`SET ROLE postgres; ${evidence.catalogSql}`);
+        result.catalogDiagnostic.postgresContext = {
+          mismatchedKeys: KEYS.filter(key=>!same(evidence.source[key],postgresCatalog[key])),
+          details: catalogDetails(evidence.source,postgresCatalog)
+        };
+      } catch { result.catalogDiagnostic.postgresContext = { status:'QUERY_FAILED' }; }
       if (mismatchedKeys.includes('functions')) result.catalogDiagnostic.functions = functionCatalogDiff(evidence.source.functions, actualCatalog.functions);
       if (mismatchedKeys.includes('managedSecurity')) result.catalogDiagnostic.managedSecurity = ['tables', 'policies', 'tableGrants', 'schemaGrants', 'functionGrants'].filter((key) => !same(actualCatalog.managedSecurity?.[key], evidence.source.managedSecurity?.[key]));
       fail(`RESTORE_CATALOG_MISMATCH_${mismatchedKeys[0].toUpperCase()}`);
