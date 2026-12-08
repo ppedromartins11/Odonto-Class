@@ -37,7 +37,9 @@ function command(exe, args, env = localEnv, stdio = "pipe") {
 }
 
 async function main() {
-  if (process.argv.slice(2).join(" ") !== "--github-hosted-disposable" ||
+  const mode = process.argv.slice(2).join(" ");
+  const integrationOnly = mode === "--github-hosted-disposable --integration";
+  if ((mode !== "--github-hosted-disposable" && !integrationOnly) ||
       process.env.GITHUB_ACTIONS !== "true" ||
       process.env.RUNNER_ENVIRONMENT !== "github-hosted" || !process.env.RUNNER_TEMP)
     throw new Error("DISPOSABLE_GITHUB_RUNNER_REQUIRED");
@@ -49,7 +51,7 @@ async function main() {
   let startAttempted = false;
   try {
     // Generated TOML belongs only to this temporary workdir.
-    for (const name of [".env", ".env.local", ".env.production", ".env.production.local", ".env.test.local"]) {
+    for (const name of [".env", ".env.local", ".env.production", ".env.production.local", ".env.test", ".env.test.local", ".env.development", ".env.development.local"]) {
       try { await readFile(join(root, name)); throw new Error("UNEXPECTED_ENV_FILE"); }
       catch (error) { if (error.code !== "ENOENT") throw error; }
     }
@@ -113,6 +115,29 @@ async function main() {
     await login.auth.signOut();
     console.log("LOCAL_BOOTSTRAP_PASS");
     await db.end(); db = undefined;
+    if (integrationOnly) {
+      // Use the same already-proven local MFA configuration and empty database
+      // as the browser laboratory. Never inherit remote project settings.
+      const testEnv = {
+        ...localEnv,
+        SUPABASE_TEST_HOMOLOGATION: "I_ACKNOWLEDGE_FAKE_DATA_ONLY",
+        SUPABASE_TEST_ENVIRONMENT: "local",
+        SUPABASE_TEST_URL: status.API_URL,
+        NEXT_PUBLIC_SUPABASE_URL: status.API_URL,
+        SUPABASE_TEST_DB_URL: status.DB_URL,
+        SUPABASE_TEST_ANON_KEY: status.ANON_KEY,
+        SUPABASE_TEST_SERVICE_ROLE_KEY: status.SERVICE_ROLE_KEY,
+        SUPABASE_TEST_ADMIN_EMAIL: email,
+        SUPABASE_TEST_ADMIN_PASSWORD: password,
+      };
+      command("npm", ["run", "test:integration", "--",
+        "tests/integration/documents-official.authorization.test.ts",
+        "tests/integration/operational.authorization.test.ts",
+        "tests/integration/budgets.authorization.test.ts",
+        "tests/integration/agenda-return-consistency.test.ts"], testEnv, "inherit");
+      console.log("LOCAL_RELEASE_INTEGRATION_PASS");
+      return;
+    }
     const authCookies = new Map();
     const admin = createServerClient(status.API_URL, status.ANON_KEY, {
       cookies: {
@@ -172,12 +197,19 @@ async function main() {
       return context;
     }
     async function checkFit(page, path, role) {
+      // Measure after responsive styles, fonts and layout frames settle.
+      // Do not hide or tolerate persistent document overflow.
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
       const layout = await page.evaluate(() => ({
         viewport: innerWidth, document: document.documentElement.scrollWidth,
-        overflowing: Array.from(document.querySelectorAll("#main-content *")).filter(el => {
+        overflowing: Array.from(document.querySelectorAll("body *")).filter(el => {
           const box = el.getBoundingClientRect();
-          return box.right > innerWidth + 2 && !el.closest(".overflow-x-auto, .overflow-auto, [inert]");
-        }).slice(0, 5).map(el => ({ tag: el.tagName, classes: String(el.className).slice(0, 160) })),
+          return box.width > 0 && (box.right > innerWidth + 2 || el.scrollWidth > el.clientWidth + 2) &&
+            !el.closest(".overflow-x-auto, .overflow-auto, [inert]");
+        }).slice(0, 10).map(el => ({ tag: el.tagName, classes: String(el.className).slice(0, 160), right: Math.round(el.getBoundingClientRect().right), scroll: el.scrollWidth, client: el.clientWidth })),
       }));
       if (layout.document > layout.viewport + 1) {
         const label = path.split("?")[0].replace(/\/[0-9a-f-]{36}/g, "/fixture");

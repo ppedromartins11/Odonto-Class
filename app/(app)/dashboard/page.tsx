@@ -110,9 +110,9 @@ export default async function DashboardPage() {
   const canManageAppointments = user.perfil === "administrador" || user.perfil === "recepcao";
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5">
+    <div className="mx-auto min-w-0 max-w-7xl space-y-5">
       <header>
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{greetingForNow()}, {firstName}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground [overflow-wrap:anywhere]">{greetingForNow()}, {firstName}</h1>
         <p className="mt-1 text-sm text-muted-foreground">{user.perfil === "dentista" ? "Acompanhe sua agenda e os atendimentos de hoje." : "Organize os atendimentos e as pendências da clínica."}</p>
         <p className="mt-1 text-xs text-muted-foreground">{formatClinicDate(today, { weekday: "long", day: "2-digit", month: "long" })}</p>
       </header>
@@ -128,9 +128,9 @@ export default async function DashboardPage() {
         <MetricCard label="Não confirmadas" value={notConfirmed.length} description="Consultas de hoje" icon={Clock3} tone="text-slate-500" />
       </section>
 
-      <section className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(19rem,1fr)]">
-        <div className="space-y-5">
-          <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="today-appointments-title">
+      <section className="grid min-w-0 grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(19rem,1fr)]">
+        <div className="min-w-0 space-y-5">
+          <section className="min-w-0 rounded-xl border border-border bg-card shadow-sm" aria-labelledby="today-appointments-title">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-5 sm:py-4">
               <div>
                 <h2 id="today-appointments-title" className="font-medium text-foreground">Agenda de hoje</h2>
@@ -162,7 +162,7 @@ export default async function DashboardPage() {
             )}
           </section>
 
-          <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="pending-tasks-title">
+          <section className="min-w-0 rounded-xl border border-border bg-card shadow-sm" aria-labelledby="pending-tasks-title">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-5 sm:py-4">
               <div>
                 <h2 id="pending-tasks-title" className="font-medium text-foreground">Tarefas pendentes</h2>
@@ -190,9 +190,9 @@ export default async function DashboardPage() {
           </section>
         </div>
 
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-5">
           {financialSummary && (
-            <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="financial-summary-title">
+            <section className="min-w-0 rounded-xl border border-border bg-card shadow-sm" aria-labelledby="financial-summary-title">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-5 sm:py-4">
                 <div className="flex items-center gap-2"><DollarSign aria-hidden="true" className="h-4 w-4 text-emerald-600" /><h2 id="financial-summary-title" className="font-medium text-foreground">Financeiro</h2></div>
                 <Link href="/financeiro" className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-primary hover:underline">Ver pagamentos</Link>
@@ -200,16 +200,16 @@ export default async function DashboardPage() {
               <div className="p-5">
                 <p className="text-xs text-muted-foreground">Recebido hoje</p>
                 <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatCents(financialSummary.recebido_hoje_centavos)}</p>
-                <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-sm">
-                  <div><p className="text-xs text-muted-foreground">No período</p><p className="mt-1 font-medium tabular-nums">{formatCents(financialSummary.recebido_periodo_centavos)}</p></div>
-                  <div><p className="text-xs text-muted-foreground">Pagamentos pagos</p><p className="mt-1 font-medium tabular-nums">{financialSummary.quantidade_pagamentos}</p></div>
+                <div className="mt-4 grid grid-cols-2 gap-3 border-t border-border pt-3 text-sm break-words">
+                  <div><p className="text-xs text-muted-foreground">No período</p><p className="mt-1 break-words font-medium tabular-nums">{formatCents(financialSummary.recebido_periodo_centavos)}</p></div>
+                  <div><p className="text-xs text-muted-foreground">Pagamentos pagos</p><p className="mt-1 break-words font-medium tabular-nums">{financialSummary.quantidade_pagamentos}</p></div>
                 </div>
                 {financialSummary.quantidade_pagamentos === 0 && <p className="mt-3 text-xs text-muted-foreground">Nenhum pagamento recebido no período.</p>}
               </div>
             </section>
           )}
 
-          <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="returns-title">
+          <section className="min-w-0 rounded-xl border border-border bg-card shadow-sm" aria-labelledby="returns-title">
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-5 sm:py-4"><h2 id="returns-title" className="font-medium text-foreground">Retornos</h2><Link href="/retornos" className="inline-flex min-h-11 shrink-0 items-center text-sm font-medium text-primary hover:underline">Ver retornos</Link></div>
             {relevantReturns.length === 0 ? <EmptyState>Nenhum retorno pendente. Acompanhe os próximos retornos pelo módulo de Retornos.</EmptyState> : (
               <div className="divide-y divide-border">
@@ -221,7 +221,7 @@ export default async function DashboardPage() {
             )}
           </section>
 
-          <section className="rounded-xl border border-border bg-card shadow-sm" aria-labelledby="operational-alerts-title">
+          <section className="min-w-0 rounded-xl border border-border bg-card shadow-sm" aria-labelledby="operational-alerts-title">
             <div className="border-b border-border px-5 py-4"><h2 id="operational-alerts-title" className="font-medium text-foreground">Alertas operacionais</h2></div>
             {alerts.length === 0 ? <EmptyState>Nenhum alerta importante no momento.</EmptyState> : (
               <div className="divide-y divide-border">

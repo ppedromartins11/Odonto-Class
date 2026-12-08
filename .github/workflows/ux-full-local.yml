@@ -7,6 +7,12 @@ on:
       - 'app/**'
       - 'components/**'
       - 'lib/**'
+      - 'tests/integration/**'
+      - 'scripts/homologacao/lib/safety.mjs'
+      - 'scripts/homologacao/0030/config.mjs'
+      - 'scripts/recovery/production-baseline.mjs'
+      - 'vitest.integration.config.mts'
+      - 'package.json'
       - 'proxy.ts'
       - 'supabase/migrations/**'
       - 'scripts/ux-full-local.mjs'
@@ -36,3 +42,18 @@ jobs:
           command -v google-chrome
       - name: Run full application with local Auth and synthetic data
         run: node scripts/ux-full-local.mjs --github-hosted-disposable
+
+  local-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Critical integration suites with local Auth and synthetic data
+        run: node scripts/ux-full-local.mjs --github-hosted-disposable --integration

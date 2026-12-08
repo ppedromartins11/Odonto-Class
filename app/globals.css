@@ -131,6 +131,8 @@
   position: fixed;
   top: 0.75rem;
   left: 0.75rem;
+  max-width: calc(100vw - 1.5rem);
+  overflow-wrap: anywhere;
   z-index: 100;
   transform: translateY(-200%);
   border-radius: 0.5rem;
