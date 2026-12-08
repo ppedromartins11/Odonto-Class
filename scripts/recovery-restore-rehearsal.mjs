@@ -221,6 +221,18 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     else {
     if (!same(managed, evidence.source.managedMigrations)) fail('MANAGED_SCHEMA_VERSION_MISMATCH');
     result.stages.managedSchemas = 'PASS';
+    // Hosted Supabase reserves this role, but the self-hosted image may omit it.
+    // Its attributes were independently checked against the production role catalog.
+    // Never elevate an existing role, and never change the original dump.
+    result.stage = 'LOCAL_REALTIME_ROLE';
+    const realtimeRoleSql = `SELECT coalesce((SELECT to_json(r) FROM (SELECT rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolreplication, rolbypassrls, rolconnlimit FROM pg_roles WHERE rolname='supabase_realtime_admin') r),'null'::json);`;
+    const expectedRealtimeRole = { rolsuper:false, rolinherit:false, rolcreaterole:false, rolcreatedb:false, rolcanlogin:false, rolreplication:false, rolbypassrls:false, rolconnlimit:-1 };
+    const existingRealtimeRole = await query(realtimeRoleSql);
+    if (existingRealtimeRole === null) {
+      await psql('CREATE ROLE supabase_realtime_admin NOSUPERUSER NOINHERIT NOCREATEROLE NOCREATEDB NOLOGIN NOREPLICATION NOBYPASSRLS CONNECTION LIMIT -1;');
+    }
+    if (!same(await query(realtimeRoleSql), expectedRealtimeRole)) fail('LOCAL_REALTIME_ROLE_ATTRIBUTES_MISMATCH');
+    result.stages.realtimeRole = existingRealtimeRole === null ? 'CREATED_LOCAL_ONLY' : 'EXISTING_VERIFIED';
     result.stage = 'RESTORE_SQL';
     // No app services run. Restore all three files in one transaction using Docker stdin.
     const restore = spawn('docker', ['exec', '-i', '--user', 'postgres', database, 'psql', '-X', '-q', '--single-transaction', '--no-password', '-U', 'supabase_admin', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', '-v', 'SHOW_CONTEXT=never', '-f', '-'], { shell: false, windowsHide: true, env: environment(), stdio: ['pipe', 'ignore', 'pipe'] });
@@ -244,6 +256,10 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     catch (error) { await restored; throw error; }
     await restored;
     result.stages.restore = 'PASS';
+    result.stage = 'REALTIME_PERMISSION_VERIFICATION';
+    const realtimeGrant = await query(`SELECT json_build_object('canSet',has_parameter_privilege('supabase_realtime_admin','log_min_messages','SET'),'canGrant',has_parameter_privilege('supabase_realtime_admin','log_min_messages','SET WITH GRANT OPTION'));`);
+    if (!same(await query(realtimeRoleSql), expectedRealtimeRole) || !same(realtimeGrant,{canSet:true,canGrant:false})) fail('REALTIME_ROLE_PERMISSION_MISMATCH');
+    result.stages.realtimePermission = 'PASS';
     for (const trigger of evidence.source.triggers.filter((t) => t.schema === 'auth')) await psql(`${BASELINE_TRIGGERS[trigger.name]};`);
     // Reconcile only local migration metadata after schema restoration; no migrations re-executed.
     await psql(`CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY); INSERT INTO supabase_migrations.schema_migrations(version) VALUES ${evidence.source.schemaMigrations.map((v) => `('${v}')`).join(',')} ON CONFLICT DO NOTHING;`);
