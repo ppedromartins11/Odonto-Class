@@ -80,3 +80,18 @@ describe("validação dos itens antes de salvar", () => {
     expect(parseBudgetItems("null").error).toMatch(/itens válidos/);
   });
 });
+
+describe("limites e identidade de itens do orçamento", () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  const item = { id, descricao: "Procedimento fictício", quantidade: 1, valorUnitarioCentavos: 100 };
+  it("rejeita repetição do identificador inclusive em remoções", () => {
+    expect(parseBudgetItems(JSON.stringify([item, { ...item, removed: true }])).error).toMatch(/mais de uma vez/);
+  });
+  it("rejeita marcador de remoção inválido", () => {
+    expect(parseBudgetItems(JSON.stringify([{ ...item, removed: "true" }])).error).toMatch(/remoção inválido/);
+  });
+  it("rejeita overflow do total antes de chamar o banco", () => {
+    expect(parseBudgetItems(JSON.stringify([{ ...item, quantidade: 999, valorUnitarioCentavos: 100000000 }])).error).toMatch(/limite suportado/);
+    expect(parseBudgetItems(JSON.stringify([{ ...item, quantidade: 20, valorUnitarioCentavos: 100000000 }])).error).toBeNull();
+  });
+});

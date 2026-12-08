@@ -38,9 +38,10 @@ function command(exe, args, env = localEnv, stdio = "pipe") {
 
 async function main() {
   const mode = process.argv.slice(2).join(" ");
-  const atomicCandidate = mode === "--github-hosted-disposable --budget-atomic";
-  const integrationOnly = mode === "--github-hosted-disposable --integration" || atomicCandidate;
-  if ((mode !== "--github-hosted-disposable" && !integrationOnly) ||
+  const atomicBrowser = mode === "--github-hosted-disposable --budget-atomic-browser";
+  const atomicCandidate = mode === "--github-hosted-disposable --budget-atomic" || atomicBrowser;
+  const integrationOnly = mode === "--github-hosted-disposable --integration" || (atomicCandidate && !atomicBrowser);
+  if ((mode !== "--github-hosted-disposable" && !integrationOnly && !atomicBrowser) ||
       process.env.GITHUB_ACTIONS !== "true" ||
       process.env.RUNNER_ENVIRONMENT !== "github-hosted" || !process.env.RUNNER_TEMP)
     throw new Error("DISPOSABLE_GITHUB_RUNNER_REQUIRED");
@@ -292,6 +293,43 @@ async function main() {
         await page.getByRole("heading",{name:"QA UX Paciente fictício",exact:true}).waitFor();
         console.log("PATIENT_CREATE_PASS");
         await verify(page, "/pacientes/" + patientId, role);
+        if (atomicBrowser) {
+          await page.goto(origin + "/orcamentos/novo?paciente=" + patientId);
+          const professional = page.locator('select[name="professionalId"]');
+          const available = professional.locator('option:not([value=""])');
+          await available.first().waitFor({ state: "attached" });
+          const professionalId = await available.first().getAttribute("value");
+          assert.ok(professionalId);
+          await professional.selectOption(professionalId);
+          await page.getByRole("textbox", { name: "Descrição do item 1" }).fill("QA UX orçamento atômico");
+          await page.getByRole("textbox", { name: "Valor unitário do item 1 em reais" }).fill("125,50");
+          await page.getByRole("button", { name: "Salvar rascunho", exact: true }).click();
+          await page.waitForURL(/\/orcamentos\/[0-9a-f-]{36}$/);
+          const budgetUrl = page.url();
+          const id = new URL(budgetUrl).pathname.split("/").at(-1);
+          const initialBudget = await service.from("orcamentos").select("total_centavos,status").eq("id", id).single();
+          assert.equal(initialBudget.error, null, "ATOMIC_FORM_READ");
+          assert.equal(initialBudget.data.total_centavos, 12550);
+          assert.equal(initialBudget.data.status, "rascunho");
+          await page.getByRole("textbox", { name: "Descrição do item 1" }).waitFor();
+          await page.getByRole("spinbutton", { name: "Quantidade do item 1" }).fill("2");
+          const previousVersion = await page.locator('input[name="expectedUpdatedAt"]').inputValue();
+          await page.getByRole("button", { name: "Salvar rascunho", exact: true }).click();
+          await page.waitForFunction(old => {
+            const input = document.querySelector('input[name="expectedUpdatedAt"]');
+            return input && input.value !== old;
+          }, previousVersion);
+          const saved = await service.from("orcamentos").select("total_centavos,status").eq("id", id).single();
+          assert.equal(saved.error, null, "ATOMIC_FORM_UPDATE_READ");
+          assert.equal(saved.data.total_centavos, 25100);
+          const persisted = await service.from("orcamento_itens").select("quantidade").eq("orcamento_id", id).eq("ativo", true);
+          assert.equal(persisted.error, null);
+          assert.deepEqual(persisted.data, [{ quantidade: 2 }]);
+          await page.reload();
+          await page.getByRole("spinbutton", { name: "Quantidade do item 1" }).waitFor();
+          assert.equal(await page.getByRole("spinbutton", { name: "Quantidade do item 1" }).inputValue(), "2");
+          console.log("ATOMIC_BUDGET_BROWSER_CREATE_EDIT_PASS");
+        }
       } else if (patientId) {
         await verify(page, "/pacientes/" + patientId, role);
       }
