@@ -71,6 +71,22 @@ function canonical(value) {
   return value;
 }
 function same(a, b) { return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b)); }
+ 
+// Catalog-only diagnostic: never return function bodies, ACL text, arguments, or row data.
+export function functionCatalogDiff(expected, observed) {
+  const key = (f) => JSON.stringify([f.name, f.args]);
+  const left = new Map(expected.map((f) => [key(f), f]));
+  const right = new Map(observed.map((f) => [key(f), f]));
+  const entries = [];
+  const safeName = (f) => /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(f.name) ? f.name : 'REDACTED';
+  for (const [id, source] of left) {
+    const local = right.get(id);
+    const fields = local ? ['definitionHash', 'acl'].filter((field) => !same(source[field], local[field])) : ['missing'];
+    if (fields.length) entries.push({ name: safeName(source), signatureHash: digest(id), fields });
+  }
+  for (const [id, local] of right) if (!left.has(id)) entries.push({ name: safeName(local), signatureHash: digest(id), fields: ['extra'] });
+  return { expectedCount: expected.length, observedCount: observed.length, differenceCount: entries.length, differences: entries.slice(0, 40), truncated: entries.length > 40 };
+}
 
 export function validateBackupManifest(manifest) {
   if (manifest.sourceProjectRef !== 'sqouddqzpmkofenyufuj' || manifest.authBackupStrategy !== 'REDUCED AUTH BACKUP' || manifest.migrationMax !== EXPECTED_MAX || manifest.migrationCount !== EXPECTED_COUNT || manifest.tlsMode !== 'verify-full' || manifest.connectionMode !== 'SESSION_POOLER') fail('DATABASE_BACKUP_GATE_MISMATCH');
@@ -263,10 +279,19 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     for (const trigger of evidence.source.triggers.filter((t) => t.schema === 'auth')) await psql(`${BASELINE_TRIGGERS[trigger.name]};`);
     // Reconcile only local migration metadata after schema restoration; no migrations re-executed.
     await psql(`CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY); INSERT INTO supabase_migrations.schema_migrations(version) VALUES ${evidence.source.schemaMigrations.map((v) => `('${v}')`).join(',')} ON CONFLICT DO NOTHING;`);
+    result.stage = 'CATALOG_VERIFICATION';
     const actualCatalog = await query(evidence.catalogSql);
+    const mismatchedKeys = [];
     for (const key of KEYS) {
-      if (!same(actualCatalog[key], evidence.source[key])) fail(`RESTORE_CATALOG_MISMATCH_${key.toUpperCase()}`);
-      result.stages[key] = 'PASS';
+      const matches = same(actualCatalog[key], evidence.source[key]);
+      result.stages[key] = matches ? 'PASS' : 'FAIL';
+      if (!matches) mismatchedKeys.push(key);
+    }
+    if (mismatchedKeys.length) {
+      result.catalogDiagnostic = { mismatchedKeys };
+      if (mismatchedKeys.includes('functions')) result.catalogDiagnostic.functions = functionCatalogDiff(evidence.source.functions, actualCatalog.functions);
+      if (mismatchedKeys.includes('managedSecurity')) result.catalogDiagnostic.managedSecurity = ['tables', 'policies', 'tableGrants', 'schemaGrants', 'functionGrants'].filter((key) => !same(actualCatalog.managedSecurity?.[key], evidence.source.managedSecurity?.[key]));
+      fail(`RESTORE_CATALOG_MISMATCH_${mismatchedKeys[0].toUpperCase()}`);
     }
     result.stages.schema = 'PASS';
     const expectedCounts = Object.entries(evidence.counts);
@@ -329,7 +354,7 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     if (cleanupErrors.length) { result.verdict = 'FAIL'; result.cleanupErrors = cleanupErrors; }
     await writeFile(resultFile, JSON.stringify(result, null, 2), { flag: 'wx', mode: 0o600 });
   }
-  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, runId: id }));
+  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, catalogDiagnostic: result.catalogDiagnostic, runId: id }));
   if (result.verdict === 'FAIL') process.exitCode = 1;
 }
 
