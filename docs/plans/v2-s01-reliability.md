@@ -11,3 +11,17 @@ Base: main 2b7063e (UX-01 a UX-06). Escopo inicial: manter uma única infraestru
 - Proteger main e exigir checks (configuração manual se conector não permitir). Nenhuma alteração de plano ou cobrança.
 
 Ações de produção permanecem somente leitura nesta entrega. Critérios de aceite não equivalem a certificação clínica ou LGPD.
+
+## Evidência de homologação — 2026-12-08
+
+Candidato verificado: `bc528fa8cd1ace4390eba82b2a9ebcb1dc124950`, em `lab/v2-s01-atomic-budgets`, baseado em main `98d92e2` (10 commits à frente, nenhum atrás no momento da verificação).
+
+- [CI](https://github.com/ppedromartins11/Odonto-Class/actions/runs/48124716883): lint, typecheck, build, guard de credenciais e 418 testes aprovados; 1 teste unitário ignorado. Job de integração remota ignorado intencionalmente.
+- [Fixture de navegador](https://github.com/ppedromartins11/Odonto-Class/actions/runs/48124716838): aprovado.
+- [Aplicação e integração locais descartáveis](https://github.com/ppedromartins11/Odonto-Class/actions/runs/48124716803): 37 migrations aplicadas em bancos vazios; integração de regressão com 29 testes aprovados e 12 exclusivos do candidato ignorados nesse job; job dedicado ao candidato com 16/16 testes aprovados (4 legados + 12 do candidato). Nenhum fixture remoto.
+- Cenários antes pendentes: autorização indevida/reatribuição, concorrência com RPC legada (cinco rodadas), remoção/substituição sem overflow intermediário e reenvio idempotente sem auditoria duplicada: aprovados no job dedicado.
+- E2E com autenticação e persistência: `ATOMIC_BUDGET_BROWSER_CREATE_EDIT_PASS`; criação, edição e recarga consultando banco local. Smoke geral: `FULL_APP_UX_PASS`.
+
+**Gate de homologação local do candidato: PASS. Gate de publicação: BLOCKED.** O SQL ainda é fixture, não migration definitiva. A aplicação de produção não deve ser apontada para a RPC antes de o schema estar homologado e autorizado. Não mesclar PR #14 antigo nem esta branch diretamente em produção.
+
+Próximo gate: backup lógico novo em destino privado, evidência independente de restore e integridade, e backup/restauração verificáveis dos bytes Storage. O teste em banco vazio não comprova recuperação real. A execução de Storage continua desabilitada até implementação e revisão. O ledger 0032–0034 precisa de nova conferência somente leitura; nenhuma reparação ou alteração de produção autorizada por este registro.
