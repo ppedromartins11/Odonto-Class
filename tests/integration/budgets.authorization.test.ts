@@ -249,4 +249,20 @@ describe("orçamentos: RLS, RPCs e auditoria", () => {
     expect(after.error).toBeNull(); expect(after.count).toBe(prior.count);
   });
 
+  candidate("recepção lê o orçamento com itens sem acesso ao perfil de outro usuário", async () => {
+    const { id } = await createAtomic();
+    const profile = await reception.from("usuarios").select("id").eq("id", dentistAId);
+    expect(profile.error).toBeNull();
+    expect(profile.data).toEqual([]);
+    const loaded = await reception.from("orcamentos")
+      .select("id,profissional_id,updated_at,profissionais(usuarios(nome)),orcamento_itens(id,ativo)")
+      .eq("id", id).eq("orcamento_itens.ativo", true).single();
+    expect(loaded.error).toBeNull();
+    expect(loaded.data?.id).toBe(id);
+    expect(loaded.data?.orcamento_itens).toHaveLength(1);
+    const catalog = await reception.rpc("list_active_professionals");
+    expect(catalog.error).toBeNull();
+    expect(catalog.data?.some((p: { id: string; nome: string }) => p.id === professionalA && Boolean(p.nome))).toBe(true);
+  });
+
 });

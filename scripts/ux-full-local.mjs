@@ -294,31 +294,47 @@ async function main() {
         console.log("PATIENT_CREATE_PASS");
         await verify(page, "/pacientes/" + patientId, role);
         if (atomicBrowser) {
+          let stage = "OPEN_FORM";
+          try {
           await page.goto(origin + "/orcamentos/novo?paciente=" + patientId);
+          assert.equal(new URL(page.url()).pathname, "/orcamentos/novo", "ATOMIC_FORM_ROUTE");
+          console.log("ATOMIC_BROWSER_OPEN_PASS");
+          stage = "SELECT_PROFESSIONAL";
           const professional = page.locator('select[name="professionalId"]');
           const available = professional.locator('option:not([value=""])');
           await available.first().waitFor({ state: "attached" });
           const professionalId = await available.first().getAttribute("value");
           assert.ok(professionalId);
           await professional.selectOption(professionalId);
+          console.log("ATOMIC_BROWSER_PROFESSIONAL_PASS");
+          stage = "FILL_ITEM";
           await page.getByRole("textbox", { name: "Descrição do item 1" }).fill("QA UX orçamento atômico");
           await page.getByRole("textbox", { name: "Valor unitário do item 1 em reais" }).fill("125,50");
+          console.log("ATOMIC_BROWSER_FIELDS_PASS");
+          stage = "CREATE_AND_REDIRECT";
           await page.getByRole("button", { name: "Salvar rascunho", exact: true }).click();
           await page.waitForURL(/\/orcamentos\/[0-9a-f-]{36}$/);
+          console.log("ATOMIC_BROWSER_REDIRECT_PASS");
+          stage = "VERIFY_CREATED_BUDGET";
           const budgetUrl = page.url();
           const id = new URL(budgetUrl).pathname.split("/").at(-1);
           const initialBudget = await service.from("orcamentos").select("total_centavos,status").eq("id", id).single();
           assert.equal(initialBudget.error, null, "ATOMIC_FORM_READ");
           assert.equal(initialBudget.data.total_centavos, 12550);
           assert.equal(initialBudget.data.status, "rascunho");
+          console.log("ATOMIC_BROWSER_CREATED_DB_PASS");
+          stage = "EDIT_FORM";
           await page.getByRole("textbox", { name: "Descrição do item 1" }).waitFor();
           await page.getByRole("spinbutton", { name: "Quantidade do item 1" }).fill("2");
           const previousVersion = await page.locator('input[name="expectedUpdatedAt"]').inputValue();
+          stage = "EDIT_AND_REFRESH";
           await page.getByRole("button", { name: "Salvar rascunho", exact: true }).click();
           await page.waitForFunction(old => {
             const input = document.querySelector('input[name="expectedUpdatedAt"]');
             return input && input.value !== old;
           }, previousVersion);
+          console.log("ATOMIC_BROWSER_REFRESH_PASS");
+          stage = "VERIFY_UPDATED_BUDGET";
           const saved = await service.from("orcamentos").select("total_centavos,status").eq("id", id).single();
           assert.equal(saved.error, null, "ATOMIC_FORM_UPDATE_READ");
           assert.equal(saved.data.total_centavos, 25100);
@@ -329,6 +345,19 @@ async function main() {
           await page.getByRole("spinbutton", { name: "Quantidade do item 1" }).waitFor();
           assert.equal(await page.getByRole("spinbutton", { name: "Quantidade do item 1" }).inputValue(), "2");
           console.log("ATOMIC_BUDGET_BROWSER_CREATE_EDIT_PASS");
+          } catch (error) {
+            // Only fixed stage labels, counts and boolean diagnostics. Never dump form values,
+            // arbitrary page text, tokens or network bodies.
+            const diagnostic = await page.evaluate(() => ({
+              hasForm: Boolean(document.querySelector('input[name="requestId"]')),
+              hasError: Boolean(document.querySelector('[role="alert"]')),
+              hasNotFound: Boolean(document.body.textContent?.includes("404")),
+              hasRuntimeError: Boolean(document.body.textContent?.includes("Application error")),
+              pending: Boolean(document.querySelector('form[aria-busy="true"]')),
+            })).catch(() => ({}));
+            console.log("ATOMIC_BROWSER_FAILURE", stage, error.name, JSON.stringify(diagnostic));
+            throw new Error("ATOMIC_BROWSER_" + stage + "_" + error.name);
+          }
         }
       } else if (patientId) {
         await verify(page, "/pacientes/" + patientId, role);
