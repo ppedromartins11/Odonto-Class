@@ -189,4 +189,64 @@ describe("orçamentos: RLS, RPCs e auditoria", () => {
     expect(await snapshot(id)).toEqual(current);
   });
 
+  candidate("nega execução anônima, service role sem sessão e usuários inativos", async () => {
+    const before = await countBudgets();
+    const params = request();
+    expect((await freshClient().rpc("save_budget_atomic", params)).error).not.toBeNull();
+    expect((await service.rpc("save_budget_atomic", params)).error).not.toBeNull();
+    for (const identity of [inactive, orphan]) {
+      const blocked = await login(identity);
+      expect((await blocked.rpc("save_budget_atomic", params)).error).not.toBeNull();
+    }
+    expect(await countBudgets()).toBe(before);
+  });
+
+  candidate("serializa edição atômica e RPC legada sem deadlock nem divergência de total", async () => {
+    for (let round = 0; round < 5; round++) {
+      const { id } = await createAtomic();
+      const before = await snapshot(id);
+      const itemId = before.items[0].id;
+      const [atomic, legacy] = await Promise.all([
+        reception.rpc("save_budget_atomic", request({
+          p_orcamento_id: id, p_expected_updated_at: before.head.updated_at,
+          p_itens: [item("QA_ORC_atômico concorrente", 1400, 2, itemId)],
+        })),
+        reception.rpc("update_budget_item", { p_item_id: itemId, p_descricao: "QA_ORC_legado concorrente", p_quantidade: 3, p_valor_unitario_centavos: 1100 }),
+      ]);
+      expect(legacy.error).toBeNull();
+      if (atomic.error) expect(atomic.error.code).toBe("40001");
+      const after = await snapshot(id);
+      expect(after.items).toHaveLength(1);
+      expect(after.head.total_centavos).toBe(after.items.reduce((total, row) => total + row.quantidade * row.valor_unitario_centavos, 0));
+      expect([2800, 3300]).toContain(after.head.total_centavos);
+    }
+  });
+
+  candidate("remove e reduz itens antes de adicionar novos sem overflow intermediário", async () => {
+    const { id } = await createAtomic({ p_itens: [item("QA_ORC_grande", 100000000, 20), item("QA_ORC_pequeno", 1000)] });
+    const before = await snapshot(id);
+    const large = before.items.find(row => row.quantidade === 20)!;
+    const small = before.items.find(row => row.quantidade === 1)!;
+    const saved = await reception.rpc("save_budget_atomic", request({
+      p_orcamento_id: id, p_expected_updated_at: before.head.updated_at,
+      p_itens: [item("QA_ORC_novo", 100000000, 20), { id: large.id, removed: true }, item("QA_ORC_reduzido", 500, 1, small.id)],
+    }));
+    expect(saved.error).toBeNull();
+    const after = await snapshot(id);
+    expect(after.items).toHaveLength(2);
+    expect(after.head.total_centavos).toBe(2000000500);
+  });
+
+  candidate("repetição confirmada não modifica a versão nem cria auditoria adicional", async () => {
+    const { id, params } = await createAtomic();
+    const before = await snapshot(id);
+    const prior = await admin.from("auditoria").select("id", { count: "exact", head: true }).eq("entidade_id", id);
+    expect(prior.error).toBeNull();
+    const retry = await reception.rpc("save_budget_atomic", params);
+    expect(retry.error).toBeNull(); expect(retry.data).toBe(id);
+    expect(await snapshot(id)).toEqual(before);
+    const after = await admin.from("auditoria").select("id", { count: "exact", head: true }).eq("entidade_id", id);
+    expect(after.error).toBeNull(); expect(after.count).toBe(prior.count);
+  });
+
 });
