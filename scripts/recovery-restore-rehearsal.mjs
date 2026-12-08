@@ -29,6 +29,11 @@ const AUTH_JSON_POLICY = {
 function fail(code) { throw new Error(code); }
 function sanitizedError(error) { return /^[A-Z0-9_]+$/.test(error.message) || /^(LOCAL_DOCKER_EXIT_[0-9]+|RESTORE_SQL_EXIT_[0-9]+)_DIAGNOSTIC_SHA256_[a-f0-9]{64}$/.test(error.message) ? error.message : error instanceof SyntaxError ? 'LOCAL_QUERY_RESPONSE_NOT_JSON' : 'RESTORE_REHEARSAL_FAILED'; }
 function digest(value) { return createHash('sha256').update(value).digest('hex'); }
+// Only allow machine-readable error codes and numeric line references. Never return error text, DETAIL, CONTEXT, SQL or identifiers.
+export function classifyRestoreDiagnostic(bytes) {
+  const match = /(?:^|\n)psql:<stdin>:(\d{1,12}):\s+(?:ERROR|FATAL|PANIC):\s+([0-9A-Z]{5}):/.exec(bytes.toString('utf8'));
+  return match ? { sqlstate: match[2], inputLine: Number(match[1]) } : { sqlstate: 'UNKNOWN', inputLine: null };
+}
 function environment() {
   const allow = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'HOME', 'TEMP', 'TMP', 'APPDATA', 'LOCALAPPDATA', 'DOCKER_CONFIG'];
   return Object.fromEntries(allow.filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
@@ -218,10 +223,15 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     result.stages.managedSchemas = 'PASS';
     result.stage = 'RESTORE_SQL';
     // No app services run. Restore all three files in one transaction using Docker stdin.
-    const restore = spawn('docker', ['exec', '-i', '--user', 'postgres', database, 'psql', '-X', '-q', '--single-transaction', '--no-password', '-U', 'supabase_admin', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', '-'], { shell: false, windowsHide: true, env: environment(), stdio: ['pipe', 'ignore', 'pipe'] });
+    const restore = spawn('docker', ['exec', '-i', '--user', 'postgres', database, 'psql', '-X', '-q', '--single-transaction', '--no-password', '-U', 'supabase_admin', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose', '-v', 'SHOW_CONTEXT=never', '-f', '-'], { shell: false, windowsHide: true, env: environment(), stdio: ['pipe', 'ignore', 'pipe'] });
     const diagnostics = [];
     restore.stderr.on('data', (b) => diagnostics.push(b));
-    const restored = new Promise((resolve, reject) => { restore.on('error', () => reject(new Error('RESTORE_EXECUTOR_UNAVAILABLE'))); restore.on('close', (code) => code === 0 ? resolve() : reject(new Error(`RESTORE_SQL_EXIT_${code}_DIAGNOSTIC_SHA256_${digest(Buffer.concat(diagnostics))}`))); });
+    const restored = new Promise((resolve, reject) => { restore.on('error', () => reject(new Error('RESTORE_EXECUTOR_UNAVAILABLE'))); restore.on('close', (code) => {
+      if (code === 0) return resolve();
+      const raw = Buffer.concat(diagnostics);
+      result.restoreDiagnostic = classifyRestoreDiagnostic(raw);
+      reject(new Error(`RESTORE_SQL_EXIT_${code}_DIAGNOSTIC_SHA256_${digest(raw)}`));
+    }); });
     restored.catch(() => {});
     restore.stdin.on('error', () => {});
     async function* sqlFiles() {
@@ -230,7 +240,8 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
         yield '\n';
       }
     }
-    await pipeline(Readable.from(sqlFiles()), restore.stdin);
+    try { await pipeline(Readable.from(sqlFiles()), restore.stdin); }
+    catch (error) { await restored; throw error; }
     await restored;
     result.stages.restore = 'PASS';
     for (const trigger of evidence.source.triggers.filter((t) => t.schema === 'auth')) await psql(`${BASELINE_TRIGGERS[trigger.name]};`);
@@ -302,7 +313,7 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     if (cleanupErrors.length) { result.verdict = 'FAIL'; result.cleanupErrors = cleanupErrors; }
     await writeFile(resultFile, JSON.stringify(result, null, 2), { flag: 'wx', mode: 0o600 });
   }
-  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, runId: id }));
+  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, runId: id }));
   if (result.verdict === 'FAIL') process.exitCode = 1;
 }
 
