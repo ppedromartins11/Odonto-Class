@@ -14,8 +14,8 @@ const LABEL = 'odonto.recovery.rehearsal';
 // Candidate images available locally; bootstrap-only must establish managed-schema compatibility.
 const IMAGES = {
   database: 'public.ecr.aws/supabase/postgres:17.11.0.004',
-  auth: 'public.ecr.aws/supabase/gotrue:v2.197.0',
-  storage: 'public.ecr.aws/supabase/storage-api:v1.82.1',
+  auth: 'supabase/gotrue:v2.199.0',
+  storage: 'supabase/storage-api:v1.98.7',
 };
 const BASELINE_TRIGGERS = {
   on_auth_user_created: 'CREATE TRIGGER on_auth_user_created AFTER INSERT ON auth.users FOR EACH ROW EXECUTE FUNCTION public.handle_new_auth_user()',
@@ -211,6 +211,7 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     const migrationVersions = (value) => ({ authMax: /^\d{1,20}$/.test(value.authMax ?? '') ? value.authMax : 'UNKNOWN', storageMax: Number.isSafeInteger(value.storageMax) && value.storageMax >= 0 ? value.storageMax : 'UNKNOWN' });
     result.managedMigrationVersions = { expected: migrationVersions(evidence.source.managedMigrations), observed: migrationVersions(managed) };
     result.stages.managedSchemaBootstrap = 'PASS';
+    result.stages.managedVersionParity = same(managed, evidence.source.managedMigrations) ? 'PASS' : 'FAIL';
     if (bootstrapOnly) result.verdict = 'NOT_RUN';
     else {
     if (!same(managed, evidence.source.managedMigrations)) fail('MANAGED_SCHEMA_VERSION_MISMATCH');
