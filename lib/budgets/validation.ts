@@ -56,6 +56,8 @@ export function parseBudgetItems(raw: string | null): ItemParseResult {
   }
   const items: BudgetItemInput[] = [];
   let active = 0;
+  let total = 0;
+  const seen = new Set<string>();
   for (const [index, value] of input.entries()) {
     const number = index + 1;
     if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -66,6 +68,12 @@ export function parseBudgetItems(raw: string | null): ItemParseResult {
     if (id !== undefined && (typeof id !== "string" || !UUID_PATTERN.test(id))) {
       return { items: null, error: `Item ${number}: identificador inválido.` };
     }
+    if (typeof id === "string") {
+      const normalized = id.toLowerCase();
+      if (seen.has(normalized)) return { items: null, error: "Um item aparece mais de uma vez no orçamento." };
+      seen.add(normalized);
+    }
+    if (row.removed !== undefined && typeof row.removed !== "boolean") return { items: null, error: "Marcador de remoção inválido." };
     const removed = row.removed === true;
     if (removed) {
       // Itens novos removidos não precisam ser persistidos; itens existentes
@@ -87,6 +95,8 @@ export function parseBudgetItems(raw: string | null): ItemParseResult {
     if (valor === null) {
       return { items: null, error: `Item ${number}: valor unitário inválido. Utilize o formato 200,00.` };
     }
+    total += row.quantidade * valor;
+    if (total > 2_147_483_647) return { items: null, error: "O total ultrapassa o limite suportado pelo orçamento." };
     items.push({ id: id as string | undefined, descricao, quantidade: row.quantidade, valorUnitarioCentavos: valor });
   }
   if (active === 0) {

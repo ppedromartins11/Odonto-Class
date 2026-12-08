@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -62,7 +63,7 @@ export default async function BudgetDetailPage({ params }: { params: Promise<{ i
       </div>
 
       {budget.effective_status === "rascunho" ? (
-        <BudgetEditor budget={budget} patient={patient} professionals={professionals} />
+        <BudgetEditor key={`${budget.id}:${budget.updated_at}`} requestId={randomUUID()} budget={budget} patient={patient} professionals={professionals} />
       ) : (
         <>
           <section className="rounded-lg border bg-card p-5">

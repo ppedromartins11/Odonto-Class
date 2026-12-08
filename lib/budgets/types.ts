@@ -26,7 +26,7 @@ export type Budget = {
   profissional_nome: string;
 };
 
-export type BudgetDetail = Budget & { items: BudgetItem[] };
+export type BudgetDetail = Budget & { updated_at: string; items: BudgetItem[] };
 
 export type BudgetPdfVersion = {
   id: string;
@@ -42,6 +42,7 @@ export type BudgetActionState = {
   success: boolean;
   error: string | null;
   fieldErrors?: Record<string, string>;
+  uncertain?: boolean;
 };
 
 export const initialBudgetActionState: BudgetActionState = { success: false, error: null };

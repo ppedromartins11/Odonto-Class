@@ -44,12 +44,17 @@ export async function listBudgets({ status, patientId, page, pageSize = 20 }: { 
 
 export async function getBudget(id: string): Promise<BudgetDetail | null> {
   const supabase = await createSupabaseServerClient();
-  const { data, error } = await supabase.from("orcamentos").select(BUDGET_FIELDS).eq("id", id).maybeSingle();
+  // Fetch header, optimistic version and active items in one database snapshot.
+  const { data, error } = await supabase.from("orcamentos")
+    .select(BUDGET_FIELDS + ",updated_at,orcamento_itens(id,orcamento_id,descricao,quantidade,valor_unitario_centavos,total_centavos,ativo)")
+    .eq("id", id).eq("orcamento_itens.ativo", true)
+    .order("created_at", { referencedTable: "orcamento_itens", ascending: true })
+    .maybeSingle();
   if (error) fail("BUDGET_LOAD_FAILED", error.code);
   if (!data) return null;
-  const { data: itemData, error: itemError } = await supabase.from("orcamento_itens").select("id,orcamento_id,descricao,quantidade,valor_unitario_centavos,total_centavos,ativo").eq("orcamento_id", id).eq("ativo", true).order("created_at");
-  if (itemError) fail("BUDGET_ITEMS_LOAD_FAILED", itemError.code);
-  return { ...mapBudget(data as Record<string, unknown>), items: (itemData ?? []) as BudgetItem[] };
+  const { orcamento_itens: items, updated_at, ...header } = data as unknown as Record<string, unknown>;
+  if (typeof updated_at !== "string" || !Array.isArray(items)) fail("BUDGET_SNAPSHOT_INVALID");
+  return { ...mapBudget(header), updated_at, items: items as BudgetItem[] };
 }
 
 export async function listBudgetPdfVersions(budgetId: string) {

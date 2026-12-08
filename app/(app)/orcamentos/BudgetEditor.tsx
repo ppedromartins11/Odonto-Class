@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo, useState } from "react";
+import { useActionState, useMemo, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { FieldError, FormFeedback, SubmissionFeedback } from "../../../components/ui/FormFeedback";
 import { PatientPicker } from "@/app/(app)/agenda/PatientPicker";
@@ -23,7 +23,9 @@ export function BudgetEditor({
   budget,
   patient,
   professionals,
+  requestId,
 }: {
+  requestId: string;
   budget?: BudgetDetail;
   patient?: { id: string; nome: string; telefone_contato: string | null } | null;
   professionals: { id: string; nome: string }[];
@@ -36,7 +38,16 @@ export function BudgetEditor({
       valorUnitarioReais: reaisFromCents(item.valor_unitario_centavos),
     })) ?? [newItem()]
   );
-  const [state, action, pending] = useActionState(saveBudget, initialBudgetActionState);
+  const [stableRequestId] = useState(requestId);
+  const [professionalId, setProfessionalId] = useState(budget?.profissional_id ?? "");
+  const [validity, setValidity] = useState(budget?.validade_em ?? "");
+  const [observation, setObservation] = useState(budget?.observacao_administrativa ?? "");
+  const lastSubmission = useRef<FormData | null>(null);
+  const [state, action, pending] = useActionState(async (previous: typeof initialBudgetActionState, submitted: FormData) => {
+    const form = previous.uncertain && lastSubmission.current ? lastSubmission.current : submitted;
+    lastSubmission.current = form;
+    return saveBudget(previous, form);
+  }, initialBudgetActionState);
   const editable = !budget || budget.effective_status === "rascunho";
 
   const serializedItems = useMemo(() => items.map((item) => ({
@@ -60,7 +71,11 @@ export function BudgetEditor({
     <form action={action} aria-busy={pending} className="space-y-5">
       <input type="hidden" name="budgetId" value={budget?.id ?? ""} />
       <input type="hidden" name="items" value={JSON.stringify(serializedItems)} />
+      <input type="hidden" name="requestId" value={stableRequestId} />
+      <input type="hidden" name="expectedUpdatedAt" value={budget?.updated_at ?? ""} />
 
+      <fieldset disabled={pending || state.uncertain === true} className="min-w-0 space-y-5">
+      <legend className="sr-only">Dados do orçamento</legend>
       <section className="rounded-lg border bg-card p-4 sm:p-5">
         <div className="grid min-w-0 gap-4 md:grid-cols-2">
           <div className="min-w-0 md:col-span-2">
@@ -82,7 +97,8 @@ export function BudgetEditor({
               name="professionalId"
               required
               disabled={!editable}
-              defaultValue={budget?.profissional_id ?? ""}
+              value={professionalId}
+              onChange={event => setProfessionalId(event.target.value)}
               aria-invalid={Boolean(state.fieldErrors?.professionalId)}
               aria-describedby={state.fieldErrors?.professionalId ? "budget-professional-error" : undefined}
               className="mt-1 block h-11 w-full min-w-0 rounded border bg-background px-3 text-base disabled:opacity-60 sm:text-sm"
@@ -102,7 +118,8 @@ export function BudgetEditor({
               name="validity"
               type="date"
               disabled={!editable}
-              defaultValue={budget?.validade_em ?? ""}
+              value={validity}
+              onChange={event => setValidity(event.target.value)}
               aria-invalid={Boolean(state.fieldErrors?.validity)}
               aria-describedby={state.fieldErrors?.validity ? "budget-validity-error" : undefined}
               className="mt-1 block h-11 w-full min-w-0 max-w-full rounded border bg-background px-3 text-base disabled:opacity-60 sm:text-sm"
@@ -117,7 +134,8 @@ export function BudgetEditor({
               name="observation"
               maxLength={1000}
               disabled={!editable}
-              defaultValue={budget?.observacao_administrativa ?? ""}
+              value={observation}
+              onChange={event => setObservation(event.target.value)}
               className="mt-1 block min-h-24 w-full rounded border bg-background p-3 text-base disabled:opacity-60 sm:text-sm"
             />
           </label>
@@ -200,8 +218,13 @@ export function BudgetEditor({
         {hasInvalidAmount && <div className="mt-2"><FormFeedback tone="info" message="Corrija os valores inválidos para calcular o total completo." /></div>}
       </section>
 
+      </fieldset>
       <SubmissionFeedback pending={pending} error={state.error} successMessage={state.success ? "Orçamento salvo." : undefined} />
-      {editable && (
+      {state.uncertain ? (
+        <button type="submit" disabled={pending} className="min-h-11 rounded bg-primary px-4 text-sm font-medium text-primary-foreground">
+          {pending ? "Verificando..." : "Repetir a mesma solicitação"}
+        </button>
+      ) : editable && (
         <div className="flex flex-wrap justify-end gap-2">
           <button type="submit" name="desiredStatus" value="rascunho" disabled={pending} className="h-11 rounded border px-4 text-sm font-medium hover:bg-secondary">
             {pending ? "Salvando..." : "Salvar rascunho"}

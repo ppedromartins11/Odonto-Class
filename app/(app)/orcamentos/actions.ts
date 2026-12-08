@@ -20,6 +20,8 @@ const result = (error: string | null, fieldErrors?: Record<string, string>): Bud
 export async function saveBudget(_: BudgetActionState, form: FormData): Promise<BudgetActionState> {
   await requireUser();
   const budgetId = String(form.get("budgetId") ?? "");
+  const requestId = String(form.get("requestId") ?? "");
+  const expectedUpdatedAt = String(form.get("expectedUpdatedAt") ?? "") || null;
   const patientId = String(form.get("patientId") ?? form.get("pacienteId") ?? "");
   const professionalId = String(form.get("professionalId") ?? "");
   const validity = String(form.get("validity") ?? "") || null;
@@ -38,29 +40,35 @@ export async function saveBudget(_: BudgetActionState, form: FormData): Promise<
   if (validity && !/^\d{4}-\d{2}-\d{2}$/.test(validity)) return result("Informe uma validade válida.");
   if (desiredStatus !== "rascunho" && desiredStatus !== "enviado") return result("Status inicial inválido.");
   if (desiredStatus === "enviado" && !validity) return result("A validade é obrigatória para enviar o orçamento.", { validity: "Informe a validade." });
+  if (!isValidUuid(requestId) || (budgetId && !isValidUuid(budgetId)) ||
+      Boolean(budgetId) !== Boolean(expectedUpdatedAt) ||
+      (expectedUpdatedAt && !Number.isFinite(Date.parse(expectedUpdatedAt)))) {
+    return result("Solicitação inválida. Reabra o orçamento.");
+  }
   const supabase = await createSupabaseServerClient();
-  let id = budgetId;
-  if (id) {
-    if (!isValidUuid(id)) return result("Orçamento inválido.");
-    const { error } = await supabase.rpc("update_budget", { p_orcamento_id: id, p_paciente_id: patientId, p_profissional_id: professionalId, p_validade_em: validity, p_observacao_administrativa: observation || null });
-    if (error) return result("Não foi possível atualizar o orçamento.");
-  } else {
-    const { data, error } = await supabase.rpc("create_budget", { p_paciente_id: patientId, p_profissional_id: professionalId, p_validade_em: validity, p_observacao_administrativa: observation || null });
-    if (error || !data) return result("Não foi possível criar o orçamento.");
-    id = (data as { id: string }).id;
+  const uncertain = (): BudgetActionState => ({ success: false, uncertain: true, error: "Não foi possível confirmar o salvamento. Repita exatamente a mesma solicitação ou consulte a lista de orçamentos antes de iniciar outra." });
+  let response;
+  try {
+    response = await supabase.rpc("save_budget_atomic", {
+      p_request_id: requestId, p_orcamento_id: budgetId || null,
+      p_expected_updated_at: expectedUpdatedAt,
+      p_paciente_id: patientId, p_profissional_id: professionalId,
+      p_validade_em: validity, p_observacao_administrativa: observation.trim() || null,
+      p_itens: items, p_status: desiredStatus,
+    });
+  } catch { return uncertain(); }
+  if (response.error) {
+    const code = response.error.code;
+    if (code === "40001") return result("O orçamento foi alterado por outra operação. Reabra a ficha antes de editar novamente.");
+    if (code === "42501" || code === "P0002") return result("Orçamento indisponível ou sem permissão.");
+    if (/^(22|23)[0-9A-Z]{3}$/.test(code)) return result("Não foi possível salvar. Confira os itens, valores e validade do orçamento.");
+    if (code === "PGRST202" || code === "42883") return result("Salvamento indisponível. Avise a administração.");
+    return uncertain();
   }
-  for (const item of items) {
-    const call = item.id
-      ? item.removed
-        ? supabase.rpc("remove_budget_item", { p_item_id: item.id })
-        : supabase.rpc("update_budget_item", { p_item_id: item.id, p_descricao: item.descricao, p_quantidade: item.quantidade, p_valor_unitario_centavos: item.valorUnitarioCentavos })
-      : item.removed ? null : supabase.rpc("add_budget_item", { p_orcamento_id: id, p_descricao: item.descricao, p_quantidade: item.quantidade, p_valor_unitario_centavos: item.valorUnitarioCentavos });
-    if (call) { const { error } = await call; if (error) return result("Não foi possível salvar os itens do orçamento."); }
-  }
-  if (desiredStatus === "enviado") { const { error } = await supabase.rpc("set_budget_status", { p_orcamento_id: id, p_status: "enviado" }); if (error) return result("O orçamento foi salvo como rascunho, mas não pôde ser enviado."); }
+  if (typeof response.data !== "string" || !isValidUuid(response.data)) return uncertain();
+  const id = response.data;
   revalidatePath("/orcamentos"); revalidatePath(`/orcamentos/${id}`); revalidatePath(`/pacientes/${patientId}`);
-  if (!budgetId) redirect(`/orcamentos/${id}`);
-  return result(null);
+  redirect(`/orcamentos/${id}`);
 }
 
 export async function changeBudgetStatus(_: BudgetActionState, form: FormData): Promise<BudgetActionState> {
