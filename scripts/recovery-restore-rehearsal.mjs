@@ -7,14 +7,15 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { APPLIED_VERSIONS, EXPECTED_COUNT, EXPECTED_MAX } from './recovery/production-baseline.mjs';
+import { APPLIED_VERSIONS, EXPECTED_COUNT, EXPECTED_MAX, EXPECTED_SERVER } from './recovery/production-baseline.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LABEL = 'odonto.recovery.rehearsal';
+// Candidate images available locally; bootstrap-only must establish managed-schema compatibility.
 const IMAGES = {
-  database: 'public.ecr.aws/supabase/postgres:17.6.1.165',
-  auth: 'public.ecr.aws/supabase/gotrue:v2.196.0',
-  storage: 'public.ecr.aws/supabase/storage-api:v1.71.0',
+  database: 'public.ecr.aws/supabase/postgres:17.11.0.004',
+  auth: 'public.ecr.aws/supabase/gotrue:v2.197.0',
+  storage: 'public.ecr.aws/supabase/storage-api:v1.82.1',
 };
 const BASELINE_TRIGGERS = {
   on_auth_user_created: 'CREATE TRIGGER on_auth_user_created AFTER INSERT ON auth.users FOR EACH ROW EXECUTE FUNCTION public.handle_new_auth_user()',
@@ -106,6 +107,7 @@ async function preflight(run) {
   if (!protection.outsideOneDrive || protection.run?.path !== run || !protection.run?.inheritanceProtected || protection.parent?.untrustedMutationAllowed !== false || protection.root?.untrustedMutationAllowed !== false) fail('PRIVATE_BACKUP_EVIDENCE_REQUIRED');
   const manifest = await json(path.join(manifestDir, 'database-backup-manifest.json'));
   validateBackupManifest(manifest);
+  if (manifest.postgresServerVersion !== EXPECTED_SERVER) fail('BACKUP_POSTGRES_VERSION_MISMATCH');
   for (const filename of ['roles.sql', 'schema.sql', 'data.sql']) {
     const entry = manifest.files?.find((item) => item.filename === filename);
     const file = path.join(run, 'database', filename);
@@ -145,7 +147,7 @@ async function preflight(run) {
   const executor = await readFile(path.join(HERE, 'recovery-database-backup.mjs'), 'utf8');
   const catalogSql = executor.match(/const CATALOG = `([\s\S]*?)`;/)?.[1];
   if (!catalogSql) fail('SOURCE_CATALOG_QUERY_UNAVAILABLE');
-  return { source, counts, authReduction, pinned, catalogSql, databaseEntrypoint, databaseCommand };
+  return { source, counts, authReduction, pinned, catalogSql, databaseEntrypoint, databaseCommand, postgresServerVersion: manifest.postgresServerVersion };
 }
 
 async function execute(run, evidence, { bootstrapOnly = false } = {}) {
@@ -193,6 +195,11 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     if (databaseSettings.dataDirectory !== '/var/lib/postgresql/data' || databaseSettings.logStatement !== 'none' || databaseSettings.logMinErrorStatement !== 'panic' || databaseSettings.loggingCollector !== 'off') fail('LOCAL_DATABASE_SETTINGS_NOT_PROVED');
     result.isolation.databaseSettingsVerified = true;
     result.isolation.readiness = 'LOOPBACK_TCP_FINAL_SERVER';
+    result.stage = 'LOCAL_POSTGRES_VERSION';
+    const localVersion = await query(`SELECT to_json(split_part(current_setting('server_version'), ' ', 1));`);
+    if (localVersion !== evidence.postgresServerVersion) fail('LOCAL_POSTGRES_VERSION_MISMATCH');
+    result.postgresVersion = localVersion;
+    result.stages.postgresVersion = 'PASS';
     result.stage = 'HELPER_CREDENTIALS';
     await psql(`ALTER ROLE supabase_auth_admin PASSWORD '${password}'; ALTER ROLE supabase_storage_admin PASSWORD '${password}';`);
     result.stage = 'AUTH_BOOTSTRAP';
@@ -294,7 +301,7 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     if (cleanupErrors.length) { result.verdict = 'FAIL'; result.cleanupErrors = cleanupErrors; }
     await writeFile(resultFile, JSON.stringify(result, null, 2), { flag: 'wx', mode: 0o600 });
   }
-  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, runId: id }));
+  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, runId: id }));
   if (result.verdict === 'FAIL') process.exitCode = 1;
 }
 
