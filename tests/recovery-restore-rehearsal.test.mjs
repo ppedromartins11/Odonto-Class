@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { EXPECTED_COUNT, EXPECTED_MAX } from '../scripts/recovery/production-baseline.mjs';
-import { validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
+import { classifyRestoreDiagnostic, validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
 
 function manifest() {
   return {
@@ -74,4 +74,12 @@ test('unqualified Auth trigger text is accepted only with matching public bindin
   assert.throws(() => validateAuthTriggers(triggers, changedFunction, functions), /FUNCTION_DRIFT/);
   const changedEvent = structuredClone(triggers); changedEvent[0].definition = changedEvent[0].definition.replace('AFTER INSERT', 'BEFORE INSERT');
   assert.throws(() => validateAuthTriggers(changedEvent, bindings, functions), /BASELINE_DRIFT/);
+});
+
+
+test('restore diagnostics expose only SQLSTATE and numeric input line, never clinical content', () => {
+  const sensitive = 'psql:<stdin>:128: ERROR:  23505: fictitious private value\nDETAIL: private record\nCONTEXT: private row';
+  assert.deepEqual(classifyRestoreDiagnostic(Buffer.from(sensitive)), { sqlstate: '23505', inputLine: 128 });
+  assert.deepEqual(classifyRestoreDiagnostic(Buffer.from('psql:<stdin>:8: ERROR: private text')), { sqlstate: 'UNKNOWN', inputLine: null });
+  assert.deepEqual(classifyRestoreDiagnostic(Buffer.from('private payload')), { sqlstate: 'UNKNOWN', inputLine: null });
 });
