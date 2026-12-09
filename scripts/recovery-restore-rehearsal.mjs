@@ -181,6 +181,14 @@ function excessGrantSql(plan) {
   ].join('\n');
 }
 
+// The Windows checkout can have CRLF line endings. Extract the exact managed
+// projection with a whitespace-tolerant boundary, failing closed on source drift.
+export function managedCatalogQuery(catalogSql) {
+  const match = /^\s*(SELECT\s+json_build_object\(\s*'managedSecurity',\s*json_build_object\([\s\S]+?)\s*,\s*'unsafeRoleConfigCount'\s*,/.exec(catalogSql);
+  if (!match || !['tables','policies','tableGrants','schemaGrants','functionGrants'].every(key => match[1].includes("'" + key + "'"))) fail('MANAGED_CATALOG_QUERY_UNAVAILABLE');
+  return match[1] + ');';
+}
+
 export function validateBackupManifest(manifest) {
   if (manifest.sourceProjectRef !== 'sqouddqzpmkofenyufuj' || manifest.authBackupStrategy !== 'REDUCED AUTH BACKUP' || manifest.migrationMax !== EXPECTED_MAX || manifest.migrationCount !== EXPECTED_COUNT || manifest.tlsMode !== 'verify-full' || manifest.connectionMode !== 'SESSION_POOLER') fail('DATABASE_BACKUP_GATE_MISMATCH');
   if (!Array.isArray(manifest.files) || manifest.files.length !== 3 || new Set(manifest.files.map((entry) => entry.filename)).size !== 3) fail('DATABASE_FILE_SET_MISMATCH');
@@ -342,8 +350,8 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     result.stages.managedSchemaBootstrap = 'PASS';
     result.stages.managedVersionParity = same(managed, evidence.source.managedMigrations) ? 'PASS' : 'FAIL';
     if (bootstrapOnly) {
-      const managedSql = evidence.catalogSql.slice(0,evidence.catalogSql.indexOf(",\n 'unsafeRoleConfigCount'")) + ');';
-      if (!managedSql.includes("'managedSecurity'") || managedSql.includes("'unsafeRoleConfigCount'")) fail('MANAGED_CATALOG_QUERY_UNAVAILABLE');
+      result.stage = 'BOOTSTRAP_MANAGED_CATALOG';
+      const managedSql = managedCatalogQuery(evidence.catalogSql);
       const bootstrapCatalog = await query('SET ROLE postgres; SET search_path TO public, extensions; ' + managedSql);
       const bootstrapDetails = catalogDetails(evidence.source, {...evidence.source,managedSecurity:bootstrapCatalog.managedSecurity});
       result.bootstrapManagedDiagnostic = bootstrapDetails.managedSecurity ?? {};
