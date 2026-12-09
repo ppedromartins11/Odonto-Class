@@ -285,7 +285,7 @@ const ADAPTER_REHEARSAL = String.raw`
   console.log(JSON.stringify({verified,bytes,etagVerified}));
 })().catch(()=>{process.stderr.write('OFFLINE_ADAPTER_REHEARSAL_FAILED\n');process.exitCode=1;});
 `;
-async function rehearseStorage(run,id,attempt,gate) {
+async function loadRecoveryRows(run,id,attempt,gate) {
   if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(attempt)) fail('STORAGE_ATTEMPT_REQUIRED');
   const dir=path.join(run,'storage',attempt);
   if(!(await lstat(dir)).isDirectory()||await realpath(dir)!==path.resolve(dir)) fail('UNSAFE_STORAGE_ATTEMPT');
@@ -307,6 +307,19 @@ async function rehearseStorage(run,id,attempt,gate) {
     const {file:unused,...metadata}=object;
     rows.push({...metadata,...byKey.get(key),body:bytes.toString('base64')});
   }
+  return {rows,total};
+}
+export async function loadIntegratedStorage(run,id,attempt,rehearsalId) {
+  const gate=await verifyRun(run,id);
+  if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(rehearsalId)) fail('STORAGE_REHEARSAL_ID_REQUIRED');
+  const evidence=await readPrivateJson(path.join(run,'manifests','storage-adapter-rehearsal-'+rehearsalId+'.json'));
+  if(evidence.rehearsal!==rehearsalId||evidence.attempt!==attempt||evidence.restoreId!==id||evidence.storageImage!==gate.storageImage||evidence.remoteMutation!==false||evidence.network!=='none'||!['storageAdapterRehearsal','databaseSnapshotParity','backupHashes','readbackHashes','cleanup'].every(k=>evidence[k]==='PASS')) fail('STORAGE_ADAPTER_GATE_NOT_PASS');
+  const loaded=await loadRecoveryRows(run,id,attempt,gate);
+  if(loaded.rows.length!==evidence.objectCount||loaded.total!==evidence.totalBytes) fail('STORAGE_ADAPTER_EVIDENCE_MISMATCH');
+  return {...loaded,storageImage:gate.storageImage,attempt,rehearsalId,restoreId:id};
+}
+async function rehearseStorage(run,id,attempt,gate) {
+  const {rows,total}=await loadRecoveryRows(run,id,attempt,gate);
   if(!/^supabase\/storage-api@sha256:[a-f0-9]{64}$/.test(gate.storageImage??'')) fail('REVIEWED_STORAGE_IMAGE_REQUIRED');
   const env=Object.fromEntries(['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','USERPROFILE','HOME','TEMP','TMP','APPDATA','LOCALAPPDATA','DOCKER_CONFIG','DOCKER_CONTEXT','DOCKER_HOST'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   const docker=(args,input)=>spawnSync('docker',args,{input,encoding:'utf8',env,windowsHide:true,timeout:180000,maxBuffer:1024*1024});
