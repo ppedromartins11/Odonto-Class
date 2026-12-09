@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { EXPECTED_COUNT, EXPECTED_MAX } from '../scripts/recovery/production-baseline.mjs';
-import { classifyRestoreDiagnostic, planExcessPublicGrants, normalizeFunctionAcls, validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
+import { classifyRestoreDiagnostic, managedCatalogQuery, planExcessPublicGrants, normalizeFunctionAcls, validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
 
 function manifest() {
   return {
@@ -115,4 +116,17 @@ test('local grant reconciliation also restricts service role when its direct exe
   const f={name:'f',args:'',definitionHash:'a',acl:'{postgres=X/postgres}'};
   const src={functions:[f],publicTables:[],tableGrants:[]};
   assert.deepEqual(planExcessPublicGrants(src,{functions:[{...f,acl:'{postgres=X/postgres,service_role=X/postgres}'}],tableGrants:[]}).functions,[{name:'f',args:'',grantee:'service_role'}]);
+});
+
+
+test('managed bootstrap query extracts real catalog projection with LF or CRLF, and fails closed on drift', () => {
+  const source = readFileSync(new URL('../scripts/recovery-database-backup.mjs', import.meta.url), 'utf8');
+  const catalog = source.match(/const CATALOG = `([\s\S]*?)`;/)?.[1];
+  assert.ok(catalog);
+  const lf = catalog.replace(/\r\n/g, '\n');
+  const projection = managedCatalogQuery(lf);
+  assert.equal(managedCatalogQuery(lf.replace(/\n/g, '\r\n')).replace(/\r\n/g, '\n'), projection);
+  assert.match(projection, /p\.prokind='f'\)\)\);$/);
+  assert.doesNotMatch(projection, /unsafeRoleConfigCount|supabase_migrations\.schema_migrations/);
+  assert.throws(() => managedCatalogQuery(lf.replace("'unsafeRoleConfigCount'", "'unexpectedBoundary'")), /MANAGED_CATALOG_QUERY_UNAVAILABLE/);
 });
