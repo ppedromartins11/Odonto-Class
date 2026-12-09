@@ -97,6 +97,15 @@ function aclOrderOnly(a,b) {
   if (typeof a !== 'string' || typeof b !== 'string' || safeAcl(a) === 'REDACTED' || safeAcl(b) === 'REDACTED') return false;
   return same(a.slice(1,-1).split(','),b.slice(1,-1).split(','));
 }
+// ACL array order is not permission semantics. Only sort validated, simple aclitem
+// lists, preserving every grantee, grantor, privilege, grant option and null value.
+export function normalizeFunctionAcls(rows) {
+  return rows.map(row => {
+    const acl = row.acl;
+    if(typeof acl !== 'string' || safeAcl(acl)==='REDACTED' || acl==='{}') return row;
+    return {...row,acl:'{'+acl.slice(1,-1).split(',').sort().join(',')+'}'};
+  });
+}
 function detailRows(expected, observed, keys) {
   const id = (r) => JSON.stringify(keys.map(k=>r[k]));
   const clean = (r) => Object.fromEntries(keys.filter(k=>k!=='args').map(k=>[k,typeof r[k]==='string' && /^[a-zA-Z0-9_]{1,63}$/.test(r[k])?r[k]:'REDACTED']));
@@ -128,7 +137,7 @@ function catalogDetails(source, actual) {
 // Only remove directly observed extra grants to application roles. Never add privileges,
 // change owners, cascade revocations or modify managed schemas here.
 export function planExcessPublicGrants(source, observed) {
-  const roles = new Set(['anon','authenticated']);
+  const roles = new Set(['anon','authenticated','service_role']);
   const privileges = new Set(['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']);
   const fnKey = f => JSON.stringify([f.name,f.args]);
   const functions = new Map(source.functions.map(f=>[fnKey(f),f]));
@@ -138,7 +147,7 @@ export function planExcessPublicGrants(source, observed) {
     if(!expected || expected.definitionHash!==local.definitionHash || typeof expected.acl!=='string' || typeof local.acl!=='string' || safeAcl(expected.acl)==='REDACTED' || safeAcl(local.acl)==='REDACTED') continue;
     const before=expected.acl.slice(1,-1).split(',');
     for(const item of local.acl.slice(1,-1).split(',')) {
-      const m=/^(anon|authenticated)=X\/postgres$/.exec(item);
+      const m=/^(anon|authenticated|service_role)=X\/postgres$/.exec(item);
       if(m && !before.some(x=>x.startsWith(m[1]+'='))) plan.functions.push({name:local.name,args:local.args,grantee:m[1]});
     }
   }
@@ -160,11 +169,11 @@ function excessGrantSql(plan) {
     'SET LOCAL search_path = public, extensions;',
     "DO $reconcile$ DECLARE item jsonb; target text; payload jsonb := convert_from(decode('" + payload + "','base64'),'UTF8')::jsonb; BEGIN",
     "FOR item IN SELECT value FROM jsonb_array_elements(payload->'functions') LOOP",
-    "IF item->>'grantee' NOT IN ('anon','authenticated') THEN RAISE EXCEPTION 'unexpected role'; END IF;",
+    "IF item->>'grantee' NOT IN ('anon','authenticated','service_role') THEN RAISE EXCEPTION 'unexpected role'; END IF;",
     "SELECT format('%I.%I(%s)',n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)) INTO STRICT target FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f' AND p.proname=item->>'name' AND pg_get_function_identity_arguments(p.oid)=item->>'args' AND p.proowner=(SELECT oid FROM pg_roles WHERE rolname='postgres');",
     "EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM %I RESTRICT',target,item->>'grantee'); END LOOP;",
     "FOR item IN SELECT value FROM jsonb_array_elements(payload->'tables') LOOP",
-    "IF item->>'grantee' NOT IN ('anon','authenticated') OR item->>'privilege' NOT IN ('SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN') THEN RAISE EXCEPTION 'unexpected privilege'; END IF;",
+    "IF item->>'grantee' NOT IN ('anon','authenticated','service_role') OR item->>'privilege' NOT IN ('SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN') THEN RAISE EXCEPTION 'unexpected privilege'; END IF;",
     "SELECT format('%I.%I',n.nspname,c.relname) INTO STRICT target FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname=item->>'table' AND c.relkind IN ('r','p') AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname='postgres');",
     "EXECUTE format('REVOKE %s ON TABLE %s FROM %I RESTRICT',item->>'privilege',target,item->>'grantee'); END LOOP;",
     'END $reconcile$;',
@@ -325,14 +334,22 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     result.stage = 'AUTH_BOOTSTRAP';
     await helper(helpers[0], evidence.pinned.auth, `read -r local_password; read -r local_jwt; export GOTRUE_DB_DATABASE_URL="postgres://supabase_auth_admin:$local_password@${database}:5432/postgres"; export GOTRUE_JWT_SECRET="$local_jwt"; exec auth migrate`, ['GOTRUE_DB_DRIVER=postgres', 'GOTRUE_DB_NAMESPACE=auth', 'GOTRUE_SITE_URL=http://127.0.0.1', 'API_EXTERNAL_URL=http://127.0.0.1', 'GOTRUE_API_EXTERNAL_URL=http://127.0.0.1']);
     result.stage = 'STORAGE_BOOTSTRAP';
-    await helper(helpers[1], evidence.pinned.storage, `read -r local_password; read -r local_jwt; export DATABASE_URL="postgres://supabase_storage_admin:$local_password@${database}:5432/postgres"; export AUTH_JWT_SECRET="$local_jwt"; exec node dist/scripts/migrate-call.js`, ['MULTI_TENANT=false', 'DB_INSTALL_ROLES=false', 'DB_SUPER_USER=supabase_admin', 'PG_QUEUE_ENABLE=false', 'STORAGE_BACKEND=file', 'FILE_STORAGE_BACKEND_PATH=/tmp/storage']);
+    await helper(helpers[1], evidence.pinned.storage, `read -r local_password; read -r local_jwt; export DATABASE_URL="postgres://supabase_storage_admin:$local_password@${database}:5432/postgres"; export AUTH_JWT_SECRET="$local_jwt"; exec node dist/scripts/migrate-call.js`, ['MULTI_TENANT=true', 'DB_INSTALL_ROLES=false', 'DB_SUPER_USER=supabase_storage_admin', 'PG_QUEUE_ENABLE=false', 'STORAGE_BACKEND=file', 'FILE_STORAGE_BACKEND_PATH=/tmp/storage']);
     result.stage = 'MANAGED_VERSION_QUERY';
     const managed = await query(`SELECT json_build_object('authMax',(SELECT max(version) FROM auth.schema_migrations),'storageMax',(SELECT max(id) FROM storage.migrations));`);
     const migrationVersions = (value) => ({ authMax: /^\d{1,20}$/.test(value.authMax ?? '') ? value.authMax : 'UNKNOWN', storageMax: Number.isSafeInteger(value.storageMax) && value.storageMax >= 0 ? value.storageMax : 'UNKNOWN' });
     result.managedMigrationVersions = { expected: migrationVersions(evidence.source.managedMigrations), observed: migrationVersions(managed) };
     result.stages.managedSchemaBootstrap = 'PASS';
     result.stages.managedVersionParity = same(managed, evidence.source.managedMigrations) ? 'PASS' : 'FAIL';
-    if (bootstrapOnly) result.verdict = 'NOT_RUN';
+    if (bootstrapOnly) {
+      const managedSql = evidence.catalogSql.slice(0,evidence.catalogSql.indexOf(",\n 'unsafeRoleConfigCount'")) + ');';
+      if (!managedSql.includes("'managedSecurity'") || managedSql.includes("'unsafeRoleConfigCount'")) fail('MANAGED_CATALOG_QUERY_UNAVAILABLE');
+      const bootstrapCatalog = await query('SET ROLE postgres; SET search_path TO public, extensions; ' + managedSql);
+      const bootstrapDetails = catalogDetails(evidence.source, {...evidence.source,managedSecurity:bootstrapCatalog.managedSecurity});
+      result.bootstrapManagedDiagnostic = bootstrapDetails.managedSecurity ?? {};
+      result.stages.bootstrapManagedSecurity = same(bootstrapCatalog.managedSecurity,evidence.source.managedSecurity) ? 'PASS' : 'FAIL';
+      result.verdict = 'NOT_RUN';
+    }
     else {
     if (!same(managed, evidence.source.managedMigrations)) fail('MANAGED_SCHEMA_VERSION_MISMATCH');
     result.stages.managedSchemas = 'PASS';
@@ -390,7 +407,9 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     const actualCatalog = await query(sourceContext + evidence.catalogSql);
     const mismatchedKeys = [];
     for (const key of KEYS) {
-      const matches = same(actualCatalog[key], evidence.source[key]);
+      const matches = key==='functions'
+        ? same(normalizeFunctionAcls(actualCatalog[key]),normalizeFunctionAcls(evidence.source[key]))
+        : same(actualCatalog[key], evidence.source[key]);
       result.stages[key] = matches ? 'PASS' : 'FAIL';
       if (!matches) mismatchedKeys.push(key);
     }
@@ -461,7 +480,7 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     if (cleanupErrors.length) { result.verdict = 'FAIL'; result.cleanupErrors = cleanupErrors; }
     await writeFile(resultFile, JSON.stringify(result, null, 2), { flag: 'wx', mode: 0o600 });
   }
-  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, catalogDiagnostic: result.catalogDiagnostic, publicGrantReconciliation: result.publicGrantReconciliation, runId: id }));
+  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, catalogDiagnostic: result.catalogDiagnostic, publicGrantReconciliation: result.publicGrantReconciliation, bootstrapManagedDiagnostic: result.bootstrapManagedDiagnostic, runId: id }));
   if (result.verdict === 'FAIL') process.exitCode = 1;
 }
 
