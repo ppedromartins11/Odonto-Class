@@ -287,7 +287,74 @@ async function preflight(run) {
   }
 }
 
-async function execute(run, evidence, { bootstrapOnly = false } = {}) {
+// Run the actual Fastify Storage routes against the restored tenant database.
+// No hosted credentials, no public port and no startup migrations or queue.
+const STORAGE_HTTP_REHEARSAL = String.raw`
+(async()=>{
+  let stage='INPUT',app;
+  const timer=setTimeout(()=>{console.log(JSON.stringify({status:'FAIL',stage:'TIMEOUT'}));process.exit(1);},90000);
+  try {
+    const chunks=[];for await(const chunk of process.stdin)chunks.push(chunk);
+    const rows=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const {Readable}=require('node:stream'),crypto=require('node:crypto');
+    const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
+    stage='CONFIG';
+    const {getConfig}=require('/app/dist/config.js');
+    const config=getConfig();
+    if(config.isMultitenant||config.storageBackendType!=='file'||config.storageS3Bucket!=='recovery')throw Error();
+    const {FileBackend}=require('/app/dist/storage/backend/file.js');
+    const {TenantLocation}=require('/app/dist/storage/locator.js');
+    const backend=new FileBackend(),locator=new TenantLocation(config.storageS3Bucket);
+    stage='SEED';
+    for(const row of rows){
+      const raw=Buffer.from(row.body,'base64');
+      if(raw.length!==row.size||hash(raw)!==row.sha256)throw Error();
+      const key=locator.getKeyLocation({tenantId:config.tenantId,bucketId:row.bucket,objectName:row.name});
+      await backend.uploadObject(config.storageS3Bucket,key,row.version,Readable.from([raw]),row.contentType,row.cacheControl,undefined,raw.length,row.contentEncoding);
+    }
+    stage='APP_START';
+    const build=require('/app/dist/app.js').default;
+    app=build({logger:false,exposeDocs:false});
+    const origin=await app.listen({host:'127.0.0.1',port:0});
+    if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error();
+    stage='TOKEN';
+    const token=await config.serviceKeyAsync;
+    if(typeof token!=='string'||!token)throw Error();
+    let verified=0,bytes=0,etagVerified=0,privateDenied=0;
+    for(const row of rows){
+      stage='HTTP_GET';
+      const url=origin+'/object/authenticated/'+[row.bucket,...row.name.split('/')].map(encodeURIComponent).join('/');
+      const response=await fetch(url,{headers:{authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(10000)});
+      if(response.status!==200){stage='HTTP_GET_STATUS_'+response.status;throw Error();}
+      const body=Buffer.from(await response.arrayBuffer());
+      stage='HTTP_HASH';
+      if(body.length!==row.size||hash(body)!==row.sha256)throw Error();
+      stage='HTTP_ETAG';
+      if(/^[a-f0-9]{32}$/i.test(row.etag)){
+        if(response.headers.get('etag')?.replace(/^"|"$/g,'').toLowerCase()!==row.etag.toLowerCase())throw Error();
+        etagVerified++;
+      }
+      if(row.privateBucket){
+        stage='PRIVATE_ACCESS';
+        const denied=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(10000)});
+        if(![400,401,403,404].includes(denied.status)){stage='PRIVATE_ACCESS_STATUS_'+denied.status;throw Error();}
+        await denied.body?.cancel();privateDenied++;
+      }
+      verified++;bytes+=body.length;
+    }
+    stage='APP_CLOSE';await app.close();
+    clearTimeout(timer);
+    console.log(JSON.stringify({status:'PASS',verified,bytes,etagVerified,privateDenied}));
+    process.exit(0);
+  }catch{
+    clearTimeout(timer);
+    console.log(JSON.stringify({status:'FAIL',stage}));
+    process.exit(0);
+  }
+})();
+`;
+
+async function execute(run, evidence, { bootstrapOnly = false, storage = null } = {}) {
   const id = randomUUID();
   const network = `odonto-recovery-${id}`;
   const database = `${network}-db`;
@@ -301,9 +368,9 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
   let databaseProcess;
   const psql = (input) => docker(['exec', '-i', '--user', 'postgres', database, 'psql', '-X', '-qAt', '--no-password', '-U', 'supabase_admin', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', '-'], input);
   const query = async (sql) => JSON.parse((await psql(sql)).trim());
-  async function helper(name, image, script, env = []) {
+  async function helper(name, image, script, env = [], payload = '') {
     owned.add(name);
-    await docker(['run', '--name', name, '--network', network, '--label', `${LABEL}=${id}`, '--log-driver', 'none', '--read-only', '--cap-drop=ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,size=128m', '-i', ...env.flatMap((v) => ['--env', v]), '--entrypoint', 'sh', image, '-ceu', script], `${password}\n${localJwtSecret}\n`);
+    return await docker(['run', '--name', name, '--network', network, '--label', `${LABEL}=${id}`, '--log-driver', 'none', '--read-only', '--cap-drop=ALL', '--security-opt', 'no-new-privileges', '--tmpfs', '/tmp:rw,noexec,nosuid,size=128m', '-i', ...env.flatMap((v) => ['--env', v]), '--entrypoint', 'sh', image, '-ceu', script], `${password}\n${localJwtSecret}\n${payload}`);
   }
   try {
     result.stage = 'NETWORK_CREATION';
@@ -456,6 +523,34 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
       if (await query(`SELECT to_json(count(*)) FROM ${identifier(fk.schema)}.${identifier(fk.table)} c WHERE ((${required}) AND NOT EXISTS (SELECT FROM ${identifier(fk.parentSchema)}.${identifier(fk.parent)} p WHERE ${equality}))${partialNull};`) !== 0) fail('RESTORE_FOREIGN_KEY_ORPHANS');
     }
     result.stages.foreignKeys = 'PASS';
+    if(storage) {
+      result.stage='STORAGE_HTTP_REHEARSAL';
+      result.isolation.services='database, migration helpers and isolated Storage HTTP loopback';
+      if(storage.storageImage!==evidence.pinned.storage) fail('STORAGE_IMAGE_PARITY_MISMATCH');
+      // Compare the original snapshot mapping with the actual restored database.
+      const metaSql = "SELECT json_build_object('objects',(SELECT coalesce(json_agg(json_build_object('id',id::text,'bucket',bucket_id,'name',name,'version',version,'size',(metadata->>'size')::bigint,'etag',trim(both '\"' from coalesce(metadata->>'eTag',metadata->>'etag')))),'[]'::json) FROM storage.objects),'buckets',(SELECT coalesce(json_agg(json_build_object('id',id,'public',public)),'[]'::json) FROM storage.buckets));";
+      const before = await query(metaSql);
+      const expected = storage.rows.map(({id,bucket,name,version,size,etag})=>({id,bucket,name,version,size,etag}));
+      if(!same(before.objects,expected)||before.buckets.length!==evidence.counts['storage.buckets']) fail('RESTORED_STORAGE_MAPPING_MISMATCH');
+      const bucketVisibility=new Map(before.buckets.map(b=>[b.id,b.public]));
+      if(storage.rows.some(r=>!bucketVisibility.has(r.bucket)||typeof bucketVisibility.get(r.bucket)!=='boolean')) fail('RESTORED_BUCKET_VISIBILITY_UNKNOWN');
+      const payload=JSON.stringify(storage.rows.map(r=>({...r,privateBucket:bucketVisibility.get(r.bucket)===false})));
+      // Password/JWT travel through stdin only. Code, never data, is an argv value.
+      const script = "read -r local_password; read -r local_jwt; export DATABASE_URL=\"postgres://supabase_storage_admin:$local_password@"+database+":5432/postgres\"; export AUTH_JWT_SECRET=\"$local_jwt\"; exec node -e '"+STORAGE_HTTP_REHEARSAL.replaceAll("'","'\\''")+"'";
+      const output=await helper(network+'-storage-http',evidence.pinned.storage,script,['MULTI_TENANT=false','PROJECT_REF=rehearsal','DB_INSTALL_ROLES=false','DB_SUPER_USER=supabase_storage_admin','PG_QUEUE_ENABLE=false','STORAGE_BACKEND=file','FILE_STORAGE_BACKEND_PATH=/tmp/storage','STORAGE_FILE_ETAG_ALGORITHM=md5','GLOBAL_S3_BUCKET=recovery','EXPOSE_DOCS=false'],payload);
+      let observed;
+      try {observed=JSON.parse(output.trim().split(/\r?\n/).at(-1));} catch {fail('STORAGE_HTTP_RESULT_INVALID');}
+      if(observed.status!=='PASS') {
+        result.storageHttpDiagnostic={stage:/^[A-Z0-9_]{1,60}$/.test(observed.stage??'')?observed.stage:'UNKNOWN'};
+        fail('STORAGE_HTTP_REHEARSAL_FAILED');
+      }
+      if(observed.verified!==storage.rows.length||observed.bytes!==storage.total||observed.etagVerified!==storage.rows.filter(r=>/^[a-f0-9]{32}$/i.test(r.etag)).length||observed.privateDenied!==storage.rows.filter(r=>bucketVisibility.get(r.bucket)===false).length) fail('STORAGE_HTTP_RESULT_MISMATCH');
+      if(!same(await query(metaSql),before)) fail('STORAGE_HTTP_METADATA_MUTATION');
+      const after=await query(sourceContext+evidence.catalogSql);
+      if(!KEYS.every(k=>k==='functions'?same(normalizeFunctionAcls(after[k]),normalizeFunctionAcls(evidence.source[k])):same(after[k],evidence.source[k]))) fail('STORAGE_HTTP_CATALOG_MUTATION');
+      result.storageHttp={status:'PASS',objectCount:observed.verified,totalBytes:observed.bytes,etagVerified:observed.etagVerified,privateDenied:observed.privateDenied,metadataUnchanged:true,sourceRestoreId:storage.restoreId,storageAttempt:storage.attempt,adapterRehearsalId:storage.rehearsalId};
+      result.stages.storageHttp='PASS';
+    }
     result.verdict = 'PASS';
     }
   } catch (error) {
@@ -488,7 +583,7 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     if (cleanupErrors.length) { result.verdict = 'FAIL'; result.cleanupErrors = cleanupErrors; }
     await writeFile(resultFile, JSON.stringify(result, null, 2), { flag: 'wx', mode: 0o600 });
   }
-  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, catalogDiagnostic: result.catalogDiagnostic, publicGrantReconciliation: result.publicGrantReconciliation, bootstrapManagedDiagnostic: result.bootstrapManagedDiagnostic, runId: id }));
+  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, catalogDiagnostic: result.catalogDiagnostic, publicGrantReconciliation: result.publicGrantReconciliation, bootstrapManagedDiagnostic: result.bootstrapManagedDiagnostic, storageHttp: result.storageHttp, storageHttpDiagnostic: result.storageHttpDiagnostic, runId: id }));
   if (result.verdict === 'FAIL') process.exitCode = 1;
 }
 
@@ -496,6 +591,14 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.length === 0 || same(args, ['--plan'])) {
     console.log(JSON.stringify({ mode: 'PLAN_ONLY', images: IMAGES, isolation: 'unique internal network; no published ports; tmpfs PGDATA; no app/Auth/email servers', order: ['managed-schema migration-only bootstrap', 'roles.sql', 'schema.sql', 'data.sql', 'baseline Auth triggers', 'catalog/count/Auth/FK validation', 'destroy owned resources'], prerequisite: 'private-run evidence, database hashes, same-snapshot source catalogs/counts, independent review before execute' }));
+    return;
+  }
+  if(args.length===9 && args[0]==='--run' && args[2]==='--execute' && args[3]==='--restore-id' && args[5]==='--storage-attempt' && args[7]==='--adapter-rehearsal') {
+    const run=path.resolve(args[1]);
+    const {loadIntegratedStorage}=await import('./recovery-storage-backup.mjs');
+    const storage=await loadIntegratedStorage(run,args[4],args[6],args[8]);
+    const evidence=await preflight(run);
+    await execute(run,evidence,{storage});
     return;
   }
   if (![3, 4].includes(args.length) || args[0] !== '--run' || args[2] !== '--execute' || (args.length === 4 && args[3] !== '--bootstrap-only')) fail('USAGE_RUN_ABSOLUTE_PATH_EXECUTE');
