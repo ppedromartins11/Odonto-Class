@@ -1,6 +1,9 @@
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { validateRestoreEvidence, candidateFromEnvironment, exactProductionOrigin, detectExistingCredential, ORIGIN, PRODUCTION } from '../scripts/recovery-storage-backup.mjs';
+import { snapshotStorage, assertInventoryParity, validateRestoreEvidence, candidateFromEnvironment, exactProductionOrigin, detectExistingCredential, ORIGIN, PRODUCTION } from '../scripts/recovery-storage-backup.mjs';
 
 const token = (ref, role = 'service_role') => `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify({ref,role})).toString('base64url')}.fake-signature`;
 test('accepts only exact Production HTTPS origin', () => {
@@ -32,4 +35,22 @@ test('storage gate requires full restore approval, isolation and explicit report
   const report={runId:id,mode:'RESTORE_REHEARSAL',verdict:'PASS',cleanup:'PASS',stages,isolation:{network:'internal',publishedPorts:0,dataStorage:'tmpfs',productionConnections:0}};
   assert.doesNotThrow(()=>validateRestoreEvidence(report,id));
   for(const changed of [{...report,runId:'other'},{...report,mode:'BOOTSTRAP_DIAGNOSTIC'},{...report,cleanup:'FAIL'},{...report,stages:{...stages,rls:'FAIL'}},{...report,isolation:{...report.isolation,publishedPorts:1}}]) assert.throws(()=>validateRestoreEvidence(changed,id),/DATABASE_RESTORE_GATE_NOT_PASS/);
+});
+
+
+test('storage snapshot reads exact keys and metadata from COPY, not unrelated rows',async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'storage-synthetic-'));
+  try {
+    const file=path.join(dir,'data.sql');
+    const text=['COPY "public"."other" ("name") FROM stdin;','COPY "storage"."objects" ("id") FROM stdin;','\\.',
+      'COPY "storage"."buckets" ("id") FROM stdin;','test-bucket','\\.',
+      'COPY "storage"."objects" ("id", "bucket_id", "name", "metadata") FROM stdin;',
+      ['id-1','test-bucket','folder/file.pdf',JSON.stringify({size:3,eTag:'"abc"'})].join('\t').replace(/\\/g,'\\\\'),'\\.'].join('\n')+'\n';
+    await writeFile(file,text);
+    const snapshot=await snapshotStorage(file,{expectedBuckets:1,expectedObjects:1});
+    assert.deepEqual(snapshot,{buckets:['test-bucket'],objects:[{id:'id-1',bucket:'test-bucket',name:'folder/file.pdf',size:3,etag:'abc'}]});
+    assert.doesNotThrow(()=>assertInventoryParity(snapshot,structuredClone(snapshot)));
+    for(const change of [{name:'other.pdf'},{size:4},{etag:'def'},{id:'id-2'}]) assert.throws(()=>assertInventoryParity(snapshot,{...snapshot,objects:[{...snapshot.objects[0],...change}]}),/STORAGE_SNAPSHOT_DRIFT/);
+    await assert.rejects(snapshotStorage(file,{expectedBuckets:1,expectedObjects:2}),/STORAGE_SNAPSHOT_COUNT_MISMATCH/);
+  } finally {await rm(dir,{recursive:true,force:true});}
 });
