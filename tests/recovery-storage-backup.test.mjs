@@ -62,7 +62,7 @@ test('offline recovery retains version and content metadata from the SQL snapsho
     const file=path.join(dir,'data.sql');
     const lines=['COPY "storage"."buckets" ("id") FROM stdin;','test-bucket','\\.',
       'COPY "storage"."objects" ("id", "bucket_id", "name", "metadata", "version") FROM stdin;',
-      ['id-1','test-bucket','folder/file.pdf',JSON.stringify({size:3,eTag:'"abc"',mimetype:'application/pdf',cacheControl:'max-age=3600'}),'version-1'].join('\t'),'\\.'];
+      ['id-1','test-bucket','folder/file.pdf',JSON.stringify({size:3,eTag:'"abc"',mimetype:'application/pdf',cacheControl:'max-age=3600'}),'version-1'].join('\t').replace(/\\/g,'\\\\'),'\\.'];
     await writeFile(file,lines.join('\n')+'\n');
     const gate={expectedBuckets:1,expectedObjects:1};
     const basic=await snapshotStorage(file,gate);
