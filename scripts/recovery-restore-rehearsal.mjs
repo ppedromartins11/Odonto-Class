@@ -125,6 +125,53 @@ function catalogDetails(source, actual) {
   return out;
 }
 
+// Only remove directly observed extra grants to application roles. Never add privileges,
+// change owners, cascade revocations or modify managed schemas here.
+export function planExcessPublicGrants(source, observed) {
+  const roles = new Set(['anon','authenticated']);
+  const privileges = new Set(['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']);
+  const fnKey = f => JSON.stringify([f.name,f.args]);
+  const functions = new Map(source.functions.map(f=>[fnKey(f),f]));
+  const plan={functions:[],tables:[]};
+  for(const local of observed.functions) {
+    const expected=functions.get(fnKey(local));
+    if(!expected || expected.definitionHash!==local.definitionHash || typeof expected.acl!=='string' || typeof local.acl!=='string' || safeAcl(expected.acl)==='REDACTED' || safeAcl(local.acl)==='REDACTED') continue;
+    const before=expected.acl.slice(1,-1).split(',');
+    for(const item of local.acl.slice(1,-1).split(',')) {
+      const m=/^(anon|authenticated)=X\/postgres$/.exec(item);
+      if(m && !before.some(x=>x.startsWith(m[1]+'='))) plan.functions.push({name:local.name,args:local.args,grantee:m[1]});
+    }
+  }
+  const key=r=>JSON.stringify([r.table,r.grantee,r.privilege]);
+  const grants=new Set(source.tableGrants.map(key));
+  const tables=new Set(source.publicTables.map(t=>t.name));
+  for(const row of observed.tableGrants) {
+    if(roles.has(row.grantee) && privileges.has(row.privilege) && row.grantable==='NO' && tables.has(row.table) && !grants.has(key(row))) plan.tables.push({table:row.table,grantee:row.grantee,privilege:row.privilege});
+  }
+  return plan;
+}
+function excessGrantSql(plan) {
+  // Base64 JSON is data, not executable SQL; identifiers and function signatures
+  // are resolved against the local catalog. No CASCADE and no GRANT.
+  const payload=Buffer.from(JSON.stringify(plan)).toString('base64');
+  return [
+    'BEGIN;',
+    'SET LOCAL ROLE postgres;',
+    'SET LOCAL search_path = public, extensions;',
+    "DO $reconcile$ DECLARE item jsonb; target text; payload jsonb := convert_from(decode('" + payload + "','base64'),'UTF8')::jsonb; BEGIN",
+    "FOR item IN SELECT value FROM jsonb_array_elements(payload->'functions') LOOP",
+    "IF item->>'grantee' NOT IN ('anon','authenticated') THEN RAISE EXCEPTION 'unexpected role'; END IF;",
+    "SELECT format('%I.%I(%s)',n.nspname,p.proname,pg_get_function_identity_arguments(p.oid)) INTO STRICT target FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind='f' AND p.proname=item->>'name' AND pg_get_function_identity_arguments(p.oid)=item->>'args' AND p.proowner=(SELECT oid FROM pg_roles WHERE rolname='postgres');",
+    "EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM %I RESTRICT',target,item->>'grantee'); END LOOP;",
+    "FOR item IN SELECT value FROM jsonb_array_elements(payload->'tables') LOOP",
+    "IF item->>'grantee' NOT IN ('anon','authenticated') OR item->>'privilege' NOT IN ('SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN') THEN RAISE EXCEPTION 'unexpected privilege'; END IF;",
+    "SELECT format('%I.%I',n.nspname,c.relname) INTO STRICT target FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relname=item->>'table' AND c.relkind IN ('r','p') AND c.relowner=(SELECT oid FROM pg_roles WHERE rolname='postgres');",
+    "EXECUTE format('REVOKE %s ON TABLE %s FROM %I RESTRICT',item->>'privilege',target,item->>'grantee'); END LOOP;",
+    'END $reconcile$;',
+    'COMMIT;'
+  ].join('\n');
+}
+
 export function validateBackupManifest(manifest) {
   if (manifest.sourceProjectRef !== 'sqouddqzpmkofenyufuj' || manifest.authBackupStrategy !== 'REDUCED AUTH BACKUP' || manifest.migrationMax !== EXPECTED_MAX || manifest.migrationCount !== EXPECTED_COUNT || manifest.tlsMode !== 'verify-full' || manifest.connectionMode !== 'SESSION_POOLER') fail('DATABASE_BACKUP_GATE_MISMATCH');
   if (!Array.isArray(manifest.files) || manifest.files.length !== 3 || new Set(manifest.files.map((entry) => entry.filename)).size !== 3) fail('DATABASE_FILE_SET_MISMATCH');
@@ -331,8 +378,16 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     for (const trigger of evidence.source.triggers.filter((t) => t.schema === 'auth')) await psql(`${BASELINE_TRIGGERS[trigger.name]};`);
     // Reconcile only local migration metadata after schema restoration; no migrations re-executed.
     await psql(`CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY); INSERT INTO supabase_migrations.schema_migrations(version) VALUES ${evidence.source.schemaMigrations.map((v) => `('${v}')`).join(',')} ON CONFLICT DO NOTHING;`);
+    // Match the original production catalog's visibility and name resolution.
+    const sourceContext = 'SET ROLE postgres; SET search_path TO public, extensions; ';
+    result.stage = 'LOCAL_EXCESS_PUBLIC_GRANTS';
+    const beforeReconcile = await query(sourceContext + evidence.catalogSql);
+    const excessPlan = planExcessPublicGrants(evidence.source,beforeReconcile);
+    result.publicGrantReconciliation = { functionRevocations:excessPlan.functions.length, tableRevocations:excessPlan.tables.length };
+    if(excessPlan.functions.length || excessPlan.tables.length) await psql(excessGrantSql(excessPlan));
+    result.stages.localExcessPublicGrants = 'APPLIED_LOCAL_ONLY';
     result.stage = 'CATALOG_VERIFICATION';
-    const actualCatalog = await query(evidence.catalogSql);
+    const actualCatalog = await query(sourceContext + evidence.catalogSql);
     const mismatchedKeys = [];
     for (const key of KEYS) {
       const matches = same(actualCatalog[key], evidence.source[key]);
@@ -341,15 +396,6 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     }
     if (mismatchedKeys.length) {
       result.catalogDiagnostic = { mismatchedKeys, details: catalogDetails(evidence.source, actualCatalog) };
-      // Same local database; match the source connection's postgres role for visibility diagnostics.
-      // Keep the original gate unchanged until equivalence is independently reviewed.
-      try {
-        const postgresCatalog = await query(`SET ROLE postgres; ${evidence.catalogSql}`);
-        result.catalogDiagnostic.postgresContext = {
-          mismatchedKeys: KEYS.filter(key=>!same(evidence.source[key],postgresCatalog[key])),
-          details: catalogDetails(evidence.source,postgresCatalog)
-        };
-      } catch { result.catalogDiagnostic.postgresContext = { status:'QUERY_FAILED' }; }
       if (mismatchedKeys.includes('functions')) result.catalogDiagnostic.functions = functionCatalogDiff(evidence.source.functions, actualCatalog.functions);
       if (mismatchedKeys.includes('managedSecurity')) result.catalogDiagnostic.managedSecurity = ['tables', 'policies', 'tableGrants', 'schemaGrants', 'functionGrants'].filter((key) => !same(actualCatalog.managedSecurity?.[key], evidence.source.managedSecurity?.[key]));
       fail(`RESTORE_CATALOG_MISMATCH_${mismatchedKeys[0].toUpperCase()}`);
@@ -415,7 +461,7 @@ async function execute(run, evidence, { bootstrapOnly = false } = {}) {
     if (cleanupErrors.length) { result.verdict = 'FAIL'; result.cleanupErrors = cleanupErrors; }
     await writeFile(resultFile, JSON.stringify(result, null, 2), { flag: 'wx', mode: 0o600 });
   }
-  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, catalogDiagnostic: result.catalogDiagnostic, runId: id }));
+  console.log(JSON.stringify({ databaseRestoreRehearsal: result.verdict, cleanup: result.cleanup, stages: result.stages, failure: result.failure ?? null, failureStage: result.failureStage, managedMigrationVersions: result.managedMigrationVersions, postgresVersion: result.postgresVersion, restoreDiagnostic: result.restoreDiagnostic, catalogDiagnostic: result.catalogDiagnostic, publicGrantReconciliation: result.publicGrantReconciliation, runId: id }));
   if (result.verdict === 'FAIL') process.exitCode = 1;
 }
 
