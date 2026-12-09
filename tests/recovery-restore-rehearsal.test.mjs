@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { EXPECTED_COUNT, EXPECTED_MAX } from '../scripts/recovery/production-baseline.mjs';
-import { classifyRestoreDiagnostic, planExcessPublicGrants, validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
+import { classifyRestoreDiagnostic, planExcessPublicGrants, normalizeFunctionAcls, validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
 
 function manifest() {
   return {
@@ -97,7 +97,22 @@ test('local grant reconciliation removes only proven excess app role privileges'
   };
   assert.deepEqual(planExcessPublicGrants(source,observed),{
     functions:[{name:'f',args:'',grantee:'anon'},{name:'f',args:'',grantee:'authenticated'}],
-    tables:[{table:'t',grantee:'anon',privilege:'INSERT'}]
+    tables:[{table:'t',grantee:'anon',privilege:'INSERT'},{table:'t',grantee:'service_role',privilege:'DELETE'}]
   });
   assert.deepEqual(planExcessPublicGrants(source,{...observed,functions:[{...observed.functions[0],definitionHash:'b'}]}).functions,[]);
+});
+
+
+test('ACL normalization accepts ordering alone and retains grantor and grant option differences', () => {
+  const row=acl=>[{name:'f',args:'',definitionHash:'a',acl}];
+  const base='{postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}';
+  assert.deepEqual(normalizeFunctionAcls(row(base)),normalizeFunctionAcls(row('{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')));
+  for(const changed of ['{postgres=X/postgres,service_role=X*/postgres,authenticated=X/postgres}','{postgres=X/postgres,service_role=X/other,authenticated=X/postgres}','{postgres=X/postgres,authenticated=X/postgres}',null]) {
+    assert.notDeepEqual(normalizeFunctionAcls(row(base)),normalizeFunctionAcls(row(changed)));
+  }
+});
+test('local grant reconciliation also restricts service role when its direct execute grant is absent in source', () => {
+  const f={name:'f',args:'',definitionHash:'a',acl:'{postgres=X/postgres}'};
+  const src={functions:[f],publicTables:[],tableGrants:[]};
+  assert.deepEqual(planExcessPublicGrants(src,{functions:[{...f,acl:'{postgres=X/postgres,service_role=X/postgres}'}],tableGrants:[]}).functions,[{name:'f',args:'',grantee:'service_role'}]);
 });
