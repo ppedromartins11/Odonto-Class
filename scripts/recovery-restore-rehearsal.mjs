@@ -158,19 +158,24 @@ export function validateAuthTriggers(triggers, bindings, sourceFunctions) {
 }
 
 async function preflight(run) {
+  let preflightStage = 'RUN_DIRECTORY';
+  try {
   if (!run || !path.isAbsolute(run)) fail('ABSOLUTE_SECURE_RUN_REQUIRED');
   if (await realpath(run) !== path.resolve(run) || /onedrive/i.test(run)) fail('UNSAFE_RUN_DIRECTORY');
+  preflightStage = 'BACKUP_MANIFESTS';
   const manifestDir = path.join(run, 'manifests');
   const protection = await json(path.join(manifestDir, 'local-protection.json'));
   if (!protection.outsideOneDrive || protection.run?.path !== run || !protection.run?.inheritanceProtected || protection.parent?.untrustedMutationAllowed !== false || protection.root?.untrustedMutationAllowed !== false) fail('PRIVATE_BACKUP_EVIDENCE_REQUIRED');
   const manifest = await json(path.join(manifestDir, 'database-backup-manifest.json'));
   validateBackupManifest(manifest);
   if (manifest.postgresServerVersion !== EXPECTED_SERVER) fail('BACKUP_POSTGRES_VERSION_MISMATCH');
+  preflightStage = 'BACKUP_FILE_HASHES';
   for (const filename of ['roles.sql', 'schema.sql', 'data.sql']) {
     const entry = manifest.files?.find((item) => item.filename === filename);
     const file = path.join(run, 'database', filename);
     if (!entry || !entry.size || (await stat(file)).size !== entry.size || await shaFile(file) !== entry.sha256) fail('DATABASE_INTEGRITY_FAILED');
   }
+  preflightStage = 'CATALOG_EVIDENCE';
   const source = await json(path.join(manifestDir, 'source-catalog.json'));
   const counts = await json(path.join(manifestDir, 'source-counts.json'));
   const authReduction = await json(path.join(manifestDir, 'auth-reduction.json'));
@@ -185,12 +190,16 @@ async function preflight(run) {
   if (triggerBindings.sourceProjectRef !== manifest.sourceProjectRef || triggerBindings.triggerCount !== 2 || triggerBindings.sourceCatalogSha256 !== await shaFile(path.join(manifestDir, 'source-catalog.json'))) fail('APP_AUTH_TRIGGER_BINDING_CATALOG_MISMATCH');
   validateAuthTriggers(authTriggers, triggerBindings.triggers, source.functions);
   for (const [table, count] of Object.entries(counts)) if (!/^(public|auth|storage)\.[a-z_][a-z0-9_]*$/.test(table) || !Number.isSafeInteger(count) || count < 0) fail('INVALID_COUNT_EVIDENCE');
+  preflightStage = 'DOCKER_CONTEXT';
   const context = JSON.parse(await docker(['context', 'inspect']));
   if (!/^npipe:\/\/\/\/\.\/pipe\/[a-zA-Z0-9_-]+$/.test(context?.[0]?.Endpoints?.docker?.Host ?? '')) fail('DOCKER_CONTEXT_NOT_LOCAL');
+  preflightStage = 'DOCKER_SERVER';
+  await docker(['version', '--format', '{{.Server.Version}}']);
   const pinned = {};
   let databaseEntrypoint;
   let databaseCommand;
   for (const [name, tag] of Object.entries(IMAGES)) {
+    preflightStage = `DOCKER_IMAGE_${name.toUpperCase()}`;
     const info = JSON.parse(await docker(['image', 'inspect', tag]));
     const reference = info?.[0]?.RepoDigests?.find((d) => d.startsWith(`${tag.slice(0, tag.lastIndexOf(':'))}@sha256:`));
     if (!reference || !/@sha256:[0-9a-f]{64}$/.test(reference)) fail('PINNED_LOCAL_IMAGE_REQUIRED');
@@ -202,10 +211,16 @@ async function preflight(run) {
     }
   }
   if (!Array.isArray(databaseEntrypoint) || !databaseEntrypoint.length || databaseEntrypoint.some((part) => typeof part !== 'string' || !part || part.includes('\0'))) fail('DATABASE_ENTRYPOINT_UNPROVED');
+  preflightStage = 'CATALOG_QUERY_SOURCE';
   const executor = await readFile(path.join(HERE, 'recovery-database-backup.mjs'), 'utf8');
   const catalogSql = executor.match(/const CATALOG = `([\s\S]*?)`;/)?.[1];
   if (!catalogSql) fail('SOURCE_CATALOG_QUERY_UNAVAILABLE');
   return { source, counts, authReduction, pinned, catalogSql, databaseEntrypoint, databaseCommand, postgresServerVersion: manifest.postgresServerVersion };
+  } catch (error) {
+    const fileCode = ['ENOENT','EACCES','EPERM','EIO','EBUSY'].includes(error.code) ? error.code : null;
+    console.error(JSON.stringify({ preflight:'FAIL', preflightStage, failure: fileCode ?? sanitizedError(error) }));
+    fail('RESTORE_PREFLIGHT_FAILED');
+  }
 }
 
 async function execute(run, evidence, { bootstrapOnly = false } = {}) {
