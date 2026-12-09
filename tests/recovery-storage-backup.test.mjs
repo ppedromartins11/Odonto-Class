@@ -54,3 +54,22 @@ test('storage snapshot reads exact keys and metadata from COPY, not unrelated ro
     await assert.rejects(snapshotStorage(file,{expectedBuckets:1,expectedObjects:2}),/STORAGE_SNAPSHOT_COUNT_MISMATCH/);
   } finally {await rm(dir,{recursive:true,force:true});}
 });
+
+
+test('offline recovery retains version and content metadata from the SQL snapshot',async()=>{
+  const dir=await mkdtemp(path.join(tmpdir(),'storage-recovery-synthetic-'));
+  try {
+    const file=path.join(dir,'data.sql');
+    const lines=['COPY "storage"."buckets" ("id") FROM stdin;','test-bucket','\\.',
+      'COPY "storage"."objects" ("id", "bucket_id", "name", "metadata", "version") FROM stdin;',
+      ['id-1','test-bucket','folder/file.pdf',JSON.stringify({size:3,eTag:'"abc"',mimetype:'application/pdf',cacheControl:'max-age=3600'}),'version-1'].join('\t'),'\\.'];
+    await writeFile(file,lines.join('\n')+'\n');
+    const gate={expectedBuckets:1,expectedObjects:1};
+    const basic=await snapshotStorage(file,gate);
+    assert.equal(basic.objects[0].recovery,undefined);
+    const enriched=await snapshotStorage(file,gate,{includeRecoveryMetadata:true});
+    assert.deepEqual(enriched.objects[0].recovery,{version:'version-1',contentType:'application/pdf',cacheControl:'max-age=3600',contentEncoding:undefined});
+    await writeFile(file,lines.join('\n').replace('version-1','../invalid')+'\n');
+    await assert.rejects(snapshotStorage(file,gate,{includeRecoveryMetadata:true}),/STORAGE_VERSION_EVIDENCE_REQUIRED/);
+  } finally {await rm(dir,{recursive:true,force:true});}
+});
