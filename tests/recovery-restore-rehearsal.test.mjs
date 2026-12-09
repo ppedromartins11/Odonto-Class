@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { EXPECTED_COUNT, EXPECTED_MAX } from '../scripts/recovery/production-baseline.mjs';
-import { classifyRestoreDiagnostic, validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
+import { classifyRestoreDiagnostic, planExcessPublicGrants, validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
 
 function manifest() {
   return {
@@ -82,4 +82,22 @@ test('restore diagnostics expose only SQLSTATE and numeric input line, never cli
   assert.deepEqual(classifyRestoreDiagnostic(Buffer.from(sensitive)), { sqlstate: '23505', inputLine: 128 });
   assert.deepEqual(classifyRestoreDiagnostic(Buffer.from('psql:<stdin>:8: ERROR: private text')), { sqlstate: 'UNKNOWN', inputLine: null });
   assert.deepEqual(classifyRestoreDiagnostic(Buffer.from('private payload')), { sqlstate: 'UNKNOWN', inputLine: null });
+});
+
+
+test('local grant reconciliation removes only proven excess app role privileges', () => {
+  const source = {
+    functions:[{name:'f',args:'',definitionHash:'a',acl:'{postgres=X/postgres,service_role=X/postgres}'}],
+    publicTables:[{name:'t'}],
+    tableGrants:[{table:'t',grantee:'authenticated',privilege:'SELECT',grantable:'NO'}]
+  };
+  const observed = {
+    functions:[{...source.functions[0],acl:'{postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}'}],
+    tableGrants:[...source.tableGrants,{table:'t',grantee:'anon',privilege:'INSERT',grantable:'NO'},{table:'t',grantee:'service_role',privilege:'DELETE',grantable:'NO'},{table:'other',grantee:'anon',privilege:'SELECT',grantable:'NO'}]
+  };
+  assert.deepEqual(planExcessPublicGrants(source,observed),{
+    functions:[{name:'f',args:'',grantee:'anon'},{name:'f',args:'',grantee:'authenticated'}],
+    tables:[{table:'t',grantee:'anon',privilege:'INSERT'}]
+  });
+  assert.deepEqual(planExcessPublicGrants(source,{...observed,functions:[{...observed.functions[0],definitionHash:'b'}]}).functions,[]);
 });
