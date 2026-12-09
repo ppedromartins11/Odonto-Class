@@ -1,5 +1,47 @@
 # Production recovery check
 
+## Checkpoint vigente — 2026-12-09: recovery operacional PASS
+
+Este checkpoint prevalece sobre os estados históricos de outubro e demais
+pendências de recuperação já resolvidas. Evidência operacional fornecida pelo
+operador Pedro em saída sanitizada do executor local, não execução independente
+do assistente. Código validado no commit
+`a3b8a0fff9332878a1f4f7767f8941252188580b`.
+
+| Gate | Resultado |
+| --- | --- |
+| Backup lógico e SHA-256 | PASS |
+| Restauração PostgreSQL 17.11, catálogo, grants, RLS, FK e contagens | PASS |
+| Auth reduzido | PASS_WITH_DOCUMENTED_RECOVERY_GAP |
+| Storage: backup, inventário e paridade com snapshot | PASS |
+| Storage: readback pelo adaptador oficial isolado | PASS |
+| Storage: API HTTP integrada ao banco restaurado | PASS |
+| Negação de acesso sem autenticação aos objetos privados | 11/11 PASS |
+| ETags, hashes, tamanho e metadados preservados | 11/11 PASS; 404162 bytes |
+| Limpeza de recursos locais | PASS |
+| Release / alterações de produção | NÃO AUTORIZADAS |
+
+IDs sanitizados para referência aos manifestos privados (não versionados):
+- Restauração DB: `3b1cc4c8-1fd9-42e9-8731-e1dcb6ae52e1`.
+- Backup Storage: `37f9ec3b-7939-450c-a793-af0a73a3829d`.
+- Readback adaptador: `a9e1cc56-b1e0-43d5-9191-7dfce6fdfa9f`.
+- Ensaio integrado final: `e886e433-52b8-4a47-a7bb-a39b59deaa49`.
+- Versões gerenciadas: Auth 20261116120000; Storage 81; ambas equivalentes.
+- Reconciliação exclusivamente local: 192 revogações de funções e 237 de tabelas.
+- BitLocker: CHECKPOINT_PASS, não nova medição direta.
+
+**Próxima ação da automação:** não solicitar repetição dos ensaios concluídos
+para este snapshot sem motivo concreto. Conferir HEAD/CI, revisar os executores
+e evidências sanitizadas, homologar a Sprint 01, revisar migrations pendentes
+e preparar plano de publicação/reversão. Testes novos somente sintéticos.
+A aprovação operacional é limitada a este snapshot, às imagens e ao código
+testado. Auth exige reautenticação e novo enrollment MFA; o teste HTTP não
+substitui testes completos de autorização por perfil da aplicação.
+Backup privado permanece local; nunca solicitar upload dos dumps ou arquivos.
+Não executar merge, deploy, migrations nem mutações em produção sem aprovação
+explícita de Pedro. Não confundir recovery PASS com autorização de release.
+
+
 ## Retomada autorizada — 2026-10-19
 
 Este checkpoint atualiza os estados históricos abaixo. O usuário autorizou
