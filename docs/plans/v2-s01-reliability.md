@@ -25,3 +25,9 @@ Candidato verificado: `bc528fa8cd1ace4390eba82b2a9ebcb1dc124950`, em `lab/v2-s01
 **Gate de homologação local do candidato: PASS. Gate de publicação: BLOCKED.** O SQL ainda é fixture, não migration definitiva. A aplicação de produção não deve ser apontada para a RPC antes de o schema estar homologado e autorizado. Não mesclar PR #14 antigo nem esta branch diretamente em produção.
 
 Próximo gate: backup lógico novo em destino privado, evidência independente de restore e integridade, e backup/restauração verificáveis dos bytes Storage. O teste em banco vazio não comprova recuperação real. A execução de Storage continua desabilitada até implementação e revisão. O ledger 0032–0034 precisa de nova conferência somente leitura; nenhuma reparação ou alteração de produção autorizada por este registro.
+
+## Checkpoint — 2026-12-10
+
+- Base verificada: 56b89dd, 37 commits à frente de main 98d92e2; três workflows PR verdes. A homologação manual local revelou falha de renderização do SVG TOTP; esta entrega normaliza a URI antes de Next Image e adiciona testes unitários sintéticos. Aceite: preservar SVG válido, remover whitespace externo, rejeitar URL externa, manter MFA obrigatório. CI e confirmação manual ainda pendentes.
+- Promoção SQL: fixture cria schema/tabela/função sem IF NOT EXISTS e executor instala explicitamente após conferir ledger LOCAL_VERSIONS. Não copiar para migration sem reconciliar instalação única, baseline e testes. Próxima tarefa: revisar inventário de migrations e dependências de baseline, separar promoção de mudanças de recuperação.
+- Backlog independente: CSP local derivada de URL validada; recuperação segura de fatores MFA pendentes sem remover verificados; teste browser de enrollment real. Recovery HTTP integrado real segue não homologado; nenhuma publicação autorizada.
