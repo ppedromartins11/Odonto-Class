@@ -1,11 +1,14 @@
+import { CLINIC_TIME_ZONE } from "../agenda/dates";
+
 export function formatDocumentDate(value: string | Date) {
-  const date = value instanceof Date ? value : new Date(`${value.slice(0, 10)}T12:00:00`);
-  return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "long", year: "numeric" }).format(date);
+  const date = value instanceof Date ? value : new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00Z` : value);
+  return new Intl.DateTimeFormat("pt-BR", { timeZone: CLINIC_TIME_ZONE, day: "2-digit", month: "long", year: "numeric" }).format(date);
 }
 
 export function formatDocumentDateTime(value: string | Date) {
   const date = value instanceof Date ? value : new Date(value);
   return new Intl.DateTimeFormat("pt-BR", {
+    timeZone: CLINIC_TIME_ZONE,
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
@@ -16,7 +19,7 @@ export function formatDocumentDateTime(value: string | Date) {
 
 export function formatDocumentTime(value: string | Date) {
   const date = value instanceof Date ? value : new Date(value);
-  return new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" }).format(date);
+  return new Intl.DateTimeFormat("pt-BR", { timeZone: CLINIC_TIME_ZONE, hour: "2-digit", minute: "2-digit" }).format(date);
 }
 
 export function formatDocumentCurrency(cents: number) {
