@@ -1,31 +1,37 @@
-# Odonto Class — instruções para Codex
+# Odonto Class — regras de desenvolvimento
 
-Sistema real de gestão de clínica odontológica. Trabalhe com autonomia em mudanças locais e reversíveis; preserve dados clínicos, segurança e o estado da release.
+Sistema clínico real. Entregue a menor mudança funcional correta, segura e testável; preserve o monólito Next.js/TypeScript/Supabase e o trabalho do usuário.
 
-## Fontes de verdade
+## Fluxo de entrega
 
-Inspecione primeiro o fluxo em `app/`, `lib/`, `supabase/migrations/` e os testes. Consulte `docs/REQUIREMENTS.md`, `docs/DECISIONS.md`, `docs/DATABASE.md`, `docs/SECURITY.md` e `docs/TESTING.md` para regras e contexto. Documentos de sprint descrevem seu momento histórico: confirme o estado atual antes de tratar um status remoto como vigente. `CLAUDE.md` contém orientação legada; em caso de divergência, investigue código e decisões registradas, e respeite a instrução do usuário.
+- Leia HEAD/CI, `git status --short`, backlog vigente e apenas os arquivos/testes pertinentes. Reutilize evidências do mesmo commit e snapshot; investigue de novo somente mudança, falha ou divergência concreta.
+- Defina um aceite observável, implemente uma fatia funcional independente, teste, revise o diff e entregue commit pequeno. Evite refatoração especulativa, dependências, abstrações e documentos sem benefício demonstrado. Não invente requisitos ou regras clínicas.
+- Plano curto implícito para tarefas pequenas; ExecPlan em `docs/plans/` somente para mudanças de risco alto/escopo amplo. Paralelize leitura e testes independentes, ou escrita em arquivos sem conflito; um owner por arquivo crítico. O lead integra e valida. Especialistas em `.codex/agents/` são opcionais conforme risco; não mobilize todos por padrão.
+- Segurança, Auth/RLS, migrations, concorrência, financeiro, estoque e dados clínicos exigem revisão independente quando disponível; se indisponível, registre a lacuna e não declare homologação crítica.
+- Se um item depender de evidência humana, registre uma vez, avance outro item seguro e não repita auditorias. Atualize somente documentação afetada e o checkpoint vigente, sem repetir histórico.
 
-## Fluxo e agentes
+## Invariantes e fontes
 
-Siga analisar → planejar → implementar → testar → revisar → validar → relatar. Verifique `git status --short` antes de editar; preserve alterações preexistentes. O agente principal delimita escopo, decide arquitetura, coordena e integra; não delega a responsabilidade final. Para trabalho grande ou de alto risco, mantenha um plano em `docs/plans/` baseado em `docs/EXECPLAN_TEMPLATE.md`. Para trabalho pequeno, use plano implícito.
+- Consulte código e testes, `docs/REQUIREMENTS.md`, `docs/DECISIONS.md`, `docs/DATABASE.md`, `docs/SECURITY.md`, `docs/TESTING.md` conforme o tema. PAV em aberto requer decisão do usuário; preserve decisões aprovadas (incluindo PAV-09 a PAV-21). Não reabra regras aprovadas sem solicitação.
+- Conflito de horário profissional proibido (RN-02, sem encaixe no MVP); autorização backend/RLS (RN-05); dados exclusivamente fictícios em testes (RN-09); não excluir paciente/prontuário fisicamente. Preserve atomicidade, auditoria e integridade financeira.
+- Preserve guards SSR, MFA/AAL2, sessões, RBAC, RLS e validação server-side. Não confie em user_metadata para papel; service_role somente no servidor, após autorização. Não relaxe segurança para passar teste.
+- Migrations aplicadas são imutáveis. Nova tabela sensível com RLS na mesma migration. Para SQL, examine grants, policies, SECURITY DEFINER/search_path, constraints, locks, transações e falhas parciais.
+- Nunca compartilhe backups, credenciais, TOTP, dados clínicos, tokens ou URLs privadas em Git, CI, logs, chat ou cloud. Não execute seed/cleanup remoto por hábito. Preserve dados e alterações preexistentes.
+- Siga padrões existentes; TypeScript sem any desnecessário, npm/lockfile, SQL em português/snake_case. Para comportamento específico de Next.js consulte documentação da versão instalada (`node_modules/next/dist/docs/`); preserve regras gerenciadas do framework.
 
-Use os especialistas em `.codex/agents/` conforme `docs/AGENT_ARCHITECTURE.md`. Delegue apenas tarefas independentes, com arquivos e entregas delimitados. Um arquivo crítico tem um único responsável por escrita; outros agentes analisam ou revisam. Auth, RLS, migrations, dados clínicos, financeiro, estoque, concorrência e operações destrutivas exigem revisão independente do `security_reviewer` quando disponível. Se ela não ocorrer, declare a pendência; não a apresente como concluída.
+## Validação proporcional
 
-## Código e banco
+| Risco | Durante desenvolvimento | Gate antes de aceitar |
+| --- | --- | --- |
+| Texto/UI isolada | Teste focado e diff | CI padrão quando houver código; acessibilidade para UI |
+| Funcionalidade/regra de negócio | Regressão focada, tipos/lint pertinentes | CI e integração afetada |
+| Auth, RLS, banco, dados clínicos/financeiros, Storage | Testes negativos, autorização, integridade, falhas/concorrência conforme impacto | CI completa aplicável, integração descartável e revisão de segurança |
+| Release/recovery | Evidência vigente e plano de reversão | Gates críticos completos, aprovação explícita antes da operação |
 
-Siga os padrões existentes de Next.js App Router, TypeScript, React, npm e Supabase. Prefira a menor mudança correta; não acrescente dependências ou abstrações sem necessidade. Toda autorização deve ser aplicada no servidor/banco, nunca apenas na UI. Preserve guards SSR, MFA/AAL2, sessões e limites de papel. `user_metadata` não é autoridade para perfil. `service_role` é somente server-side e exige autorização prévia na aplicação.
+CI permanece lint/typecheck/test/build/guard de credenciais; não reduza gates exigidos. Use scripts reais de package.json e integração apenas em ambiente fictício isolado. Não declare PASS de teste não executado, nem confunda CI sintética com recuperação real.
 
-Migration já aplicada é imutável; corrija em nova migration. Não edite uma migration histórica para fazer testes passar. Toda nova tabela sensível nasce com RLS. Em mudanças SQL, examine grants, policies, funções `SECURITY DEFINER`, `search_path`, acesso `anon`/`authenticated`/`service_role`, constraints, concorrência, transações e falhas parciais. Não relaxe RLS nem crie bypass temporário. O estado remoto de 0030/0031 deve ser confirmado antes de qualquer plano de aplicação; até haver comprovação da conclusão dos gates de homologação, trate 0031 como bloqueada.
+## Limites operacionais
 
-## Dados e operações externas
+Checkpoint S01: `docs/plans/v2-s01-reliability.md`; recuperação: `docs/plans/production-recovery-check.md`. Divergências entre registros não autorizam assumir PASS. Enquanto S01 não for aprovada, somente `lab/v2-s01-atomic-budgets`. O usuário autorizou commits pequenos nessa branch; releia HEAD antes da escrita, use fast-forward sem force push. Não faça merge, deploy, alterações na main, aplicação de migrations, dados/Storage/Auth de produção, ambientes remotos novos ou operações irreversíveis sem aprovação explícita. Não use reset/clean destrutivo.
 
-Use apenas dados fictícios em desenvolvimento e testes. Não exponha paciente, prontuário, CID, PDF, Storage privado, URL assinada, senha, JWT, token, TOTP, chave ou connection string em logs, diffs ou relatórios. Nunca ponha segredo no bundle ou no Git. Não faça signup público ou confirmação arbitrária de e-mail para contornar testes.
-
-Pode investigar e editar localmente dentro do escopo solicitado. `git commit`, `push`, `merge`, `rebase`, `reset --hard`, limpeza destrutiva, migration remota, escrita/cleanup em Supabase, alteração de Auth/secrets/DNS, deploy e mudanças em Production exigem instrução explícita para a ação concreta. Uma instrução anterior limitada a outro passo não autoriza o seguinte. Prepare plano e impacto antes de pedir a decisão necessária. Nunca execute scripts de homologação ou integração remota por hábito.
-
-## Validação e conclusão
-
-Use testes focados durante desenvolvimento. Para entrega relevante, conforme o impacto: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build` e `git diff --check`. `npm run test:integration` usa Supabase e requer ambiente fictício isolado e autorização específica. Em bug, acrescente regressão significativa quando possível; para regra crítica, valide autorização com integração adequada. Não declare teste ou homologação executados sem evidência.
-
-Conclua quando requisito e integração estiverem atendidos, diff/escopo revisados, testes aplicáveis passarem, segurança e documentação necessárias estiverem verificadas e riscos residuais constarem no relatório. Informe arquivos alterados, validações reais, estado de banco/release quando relevante e pendências. Não faça commit, push ou deploy por padrão.
+Informe somente entregas relevantes (commit, comportamento, evidências, próxima tarefa e limitações) ou novo bloqueio real. Não gere commits cosméticos nem notificações repetidas.

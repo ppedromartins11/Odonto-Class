@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { EXPECTED_COUNT, EXPECTED_MAX } from '../scripts/recovery/production-baseline.mjs';
-import { validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
+import { classifyRestoreDiagnostic, managedCatalogQuery, planExcessPublicGrants, normalizeFunctionAcls, validateAuthReduction, validateAuthTriggers, validateBackupManifest } from '../scripts/recovery-restore-rehearsal.mjs';
 
 function manifest() {
   return {
@@ -74,4 +75,58 @@ test('unqualified Auth trigger text is accepted only with matching public bindin
   assert.throws(() => validateAuthTriggers(triggers, changedFunction, functions), /FUNCTION_DRIFT/);
   const changedEvent = structuredClone(triggers); changedEvent[0].definition = changedEvent[0].definition.replace('AFTER INSERT', 'BEFORE INSERT');
   assert.throws(() => validateAuthTriggers(changedEvent, bindings, functions), /BASELINE_DRIFT/);
+});
+
+
+test('restore diagnostics expose only SQLSTATE and numeric input line, never clinical content', () => {
+  const sensitive = 'psql:<stdin>:128: ERROR:  23505: fictitious private value\nDETAIL: private record\nCONTEXT: private row';
+  assert.deepEqual(classifyRestoreDiagnostic(Buffer.from(sensitive)), { sqlstate: '23505', inputLine: 128 });
+  assert.deepEqual(classifyRestoreDiagnostic(Buffer.from('psql:<stdin>:8: ERROR: private text')), { sqlstate: 'UNKNOWN', inputLine: null });
+  assert.deepEqual(classifyRestoreDiagnostic(Buffer.from('private payload')), { sqlstate: 'UNKNOWN', inputLine: null });
+});
+
+
+test('local grant reconciliation removes only proven excess app role privileges', () => {
+  const source = {
+    functions:[{name:'f',args:'',definitionHash:'a',acl:'{postgres=X/postgres,service_role=X/postgres}'}],
+    publicTables:[{name:'t'}],
+    tableGrants:[{table:'t',grantee:'authenticated',privilege:'SELECT',grantable:'NO'}]
+  };
+  const observed = {
+    functions:[{...source.functions[0],acl:'{postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}'}],
+    tableGrants:[...source.tableGrants,{table:'t',grantee:'anon',privilege:'INSERT',grantable:'NO'},{table:'t',grantee:'service_role',privilege:'DELETE',grantable:'NO'},{table:'other',grantee:'anon',privilege:'SELECT',grantable:'NO'}]
+  };
+  assert.deepEqual(planExcessPublicGrants(source,observed),{
+    functions:[{name:'f',args:'',grantee:'anon'},{name:'f',args:'',grantee:'authenticated'}],
+    tables:[{table:'t',grantee:'anon',privilege:'INSERT'},{table:'t',grantee:'service_role',privilege:'DELETE'}]
+  });
+  assert.deepEqual(planExcessPublicGrants(source,{...observed,functions:[{...observed.functions[0],definitionHash:'b'}]}).functions,[]);
+});
+
+
+test('ACL normalization accepts ordering alone and retains grantor and grant option differences', () => {
+  const row=acl=>[{name:'f',args:'',definitionHash:'a',acl}];
+  const base='{postgres=X/postgres,service_role=X/postgres,authenticated=X/postgres}';
+  assert.deepEqual(normalizeFunctionAcls(row(base)),normalizeFunctionAcls(row('{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}')));
+  for(const changed of ['{postgres=X/postgres,service_role=X*/postgres,authenticated=X/postgres}','{postgres=X/postgres,service_role=X/other,authenticated=X/postgres}','{postgres=X/postgres,authenticated=X/postgres}',null]) {
+    assert.notDeepEqual(normalizeFunctionAcls(row(base)),normalizeFunctionAcls(row(changed)));
+  }
+});
+test('local grant reconciliation also restricts service role when its direct execute grant is absent in source', () => {
+  const f={name:'f',args:'',definitionHash:'a',acl:'{postgres=X/postgres}'};
+  const src={functions:[f],publicTables:[],tableGrants:[]};
+  assert.deepEqual(planExcessPublicGrants(src,{functions:[{...f,acl:'{postgres=X/postgres,service_role=X/postgres}'}],tableGrants:[]}).functions,[{name:'f',args:'',grantee:'service_role'}]);
+});
+
+
+test('managed bootstrap query extracts real catalog projection with LF or CRLF, and fails closed on drift', () => {
+  const source = readFileSync(new URL('../scripts/recovery-database-backup.mjs', import.meta.url), 'utf8');
+  const catalog = source.match(/const CATALOG = `([\s\S]*?)`;/)?.[1];
+  assert.ok(catalog);
+  const lf = catalog.replace(/\r\n/g, '\n');
+  const projection = managedCatalogQuery(lf);
+  assert.equal(managedCatalogQuery(lf.replace(/\n/g, '\r\n')).replace(/\r\n/g, '\n'), projection);
+  assert.match(projection, /p\.prokind='f'\)\)\);$/);
+  assert.doesNotMatch(projection, /unsafeRoleConfigCount|supabase_migrations\.schema_migrations/);
+  assert.throws(() => managedCatalogQuery(lf.replace("'unsafeRoleConfigCount'", "'unexpectedBoundary'")), /MANAGED_CATALOG_QUERY_UNAVAILABLE/);
 });

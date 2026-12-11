@@ -1,8 +1,8 @@
-const CUIABA_TIME_ZONE = "America/Cuiaba";
+import { CLINIC_TIME_ZONE } from "../agenda/dates";
 
 function parts(value: Date) {
   const values = new Intl.DateTimeFormat("en-CA", {
-    timeZone: CUIABA_TIME_ZONE,
+    timeZone: CLINIC_TIME_ZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -22,4 +22,20 @@ export function dateTimeInputValueInCuiaba(value: string | null) {
   if (!value) return "";
   const valueParts = parts(new Date(value));
   return `${valueParts.year}-${valueParts.month}-${valueParts.day}T${valueParts.hour}:${valueParts.minute}`;
+}
+
+export function parseClinicDocumentDateTime(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+  const wall = Date.parse(value + ":00Z");
+  if (!Number.isFinite(wall) || new Date(wall).toISOString().slice(0, 16) !== value) return null;
+  const candidates = new Set<string>();
+  // Check offsets on both sides of possible historical DST transitions.
+  for (const shift of [-86400000, 0, 86400000]) {
+    const probe = new Date(wall + shift);
+    const local = dateTimeInputValueInCuiaba(probe.toISOString());
+    const offset = Date.parse(local + ":00Z") - probe.getTime();
+    const instant = new Date(wall - offset).toISOString();
+    if (dateTimeInputValueInCuiaba(instant) === value) candidates.add(instant);
+  }
+  return candidates.size === 1 ? [...candidates][0] : null;
 }

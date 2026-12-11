@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import { normalizeTotpQrCode } from "@/lib/auth/totp-qr";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/Button";
@@ -50,7 +51,7 @@ export function MfaPanel({ mode, nextPath }: { mode: "setup" | "challenge" | "un
       if (enrolled.error || !enrolled.data?.totp) { setError("Não foi possível preparar a autenticação em duas etapas."); return; }
       setFactor({ id: enrolled.data.id, friendly_name: enrolled.data.friendly_name, status: "unverified" });
       window.sessionStorage.setItem(pendingFactorStorageKey, enrolled.data.id);
-      setQrCode(enrolled.data.totp.qr_code);
+      setQrCode(normalizeTotpQrCode(enrolled.data.totp.qr_code));
       setManualKey(enrolled.data.totp.secret);
     });
   }, [mode, nextPath, router]);

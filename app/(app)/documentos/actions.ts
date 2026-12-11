@@ -7,6 +7,8 @@ import { requireUser } from "@/lib/auth/session";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { CLINIC_NAME, CLINIC_TAGLINE } from "@/lib/config/clinic";
+import { isValidDateKey } from "@/lib/agenda/dates";
+import { parseClinicDocumentDateTime } from "@/lib/documents/date";
 import { DOCUMENT_LAYOUT_VERSION } from "@/lib/documents/theme";
 import { renderPatientDocumentPdf } from "@/lib/operational/pdf";
 import { PATIENT_STORAGE_BUCKET, reconcileFailedMetadata, verifyStoredUpload } from "@/lib/operational/storage-integrity";
@@ -32,8 +34,10 @@ export async function createDocument(_: DomainActionState, form: FormData): Prom
   const type = String(form.get("type") ?? "") as NewDocumentType;
   const issuedAt = String(form.get("issuedAt") ?? "");
   const purpose = optional(form, "purpose");
-  const attendanceStart = optional(form, "attendanceStart");
-  const attendanceEnd = optional(form, "attendanceEnd");
+  const attendanceStartInput = optional(form, "attendanceStart");
+  const attendanceEndInput = optional(form, "attendanceEnd");
+  const attendanceStart = attendanceStartInput ? parseClinicDocumentDateTime(attendanceStartInput) : null;
+  const attendanceEnd = attendanceEndInput ? parseClinicDocumentDateTime(attendanceEndInput) : null;
   const absenceRaw = optional(form, "absenceQuantity");
   const absenceQuantity = absenceRaw ? Number(absenceRaw) : null;
   const absenceUnit = optional(form, "absenceUnit") as "horas" | "dias" | null;
@@ -48,10 +52,11 @@ export async function createDocument(_: DomainActionState, form: FormData): Prom
   if (!isValidUuid(patientId) || !isValidUuid(attendanceId) || !isValidUuid(professionalId) || !validTypes.includes(type)) {
     return response("Revise paciente, atendimento e tipo do documento.");
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(issuedAt) || !purpose || purpose.length > 300) return response("Informe data e finalidade válidas.");
+  if (!isValidDateKey(issuedAt) || !purpose || purpose.length > 300) return response("Informe data e finalidade válidas.");
   if (user.perfil !== "dentista" && type === "atestado") return response("Somente dentistas podem emitir atestados.");
+  if ((attendanceStartInput && !attendanceStart) || (attendanceEndInput && !attendanceEnd)) return response("Informe datas e horários válidos no horário da clínica.");
   if (type !== "atestado" && (!attendanceStart || !attendanceEnd)) return response("Informe o início e o fim do comparecimento.");
-  if (attendanceStart && attendanceEnd && new Date(attendanceEnd) <= new Date(attendanceStart)) return response("O fim do comparecimento deve ser posterior ao início.");
+  if (attendanceStart && attendanceEnd && attendanceEnd <= attendanceStart) return response("O fim do comparecimento deve ser posterior ao início.");
   if (absenceQuantity !== null && (!Number.isInteger(absenceQuantity) || absenceQuantity <= 0 || !absenceUnit)) return response("Informe um afastamento válido.");
   if (type !== "atestado" && (absenceQuantity !== null || absenceUnit)) return response("Afastamento é permitido somente em atestado.");
   if (type === "declaracao_acompanhamento" && !companionName) return response("Informe o nome do acompanhante.");
@@ -152,8 +157,8 @@ export async function createDocument(_: DomainActionState, form: FormData): Prom
     p_tipo: type,
     p_emitido_em: issuedAt,
     p_finalidade: purpose,
-    p_comparecimento_inicio: attendanceStart ? new Date(attendanceStart).toISOString() : null,
-    p_comparecimento_fim: attendanceEnd ? new Date(attendanceEnd).toISOString() : null,
+    p_comparecimento_inicio: attendanceStart,
+    p_comparecimento_fim: attendanceEnd,
     p_afastamento_quantidade: absenceQuantity,
     p_afastamento_unidade: absenceUnit,
     p_acompanhante_nome: companionName,

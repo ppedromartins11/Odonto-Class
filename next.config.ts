@@ -1,19 +1,11 @@
 import type { NextConfig } from "next";
 
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  "base-uri 'self'",
-  "object-src 'none'",
-  "frame-ancestors 'none'",
-  "form-action 'self'",
-  "img-src 'self' data: blob: https://*.supabase.co",
-  "font-src 'self' data:",
-  "style-src 'self' 'unsafe-inline'",
-  "script-src 'self' 'unsafe-inline'",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
-  "media-src 'self' blob: https://*.supabase.co",
-  "worker-src 'self' blob:",
-].join("; ");
+import { buildContentSecurityPolicy } from "./lib/security/content-security-policy";
+
+const contentSecurityPolicy = buildContentSecurityPolicy(
+  process.env.NODE_ENV === "development",
+  process.env.NEXT_PUBLIC_SUPABASE_URL,
+);
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
@@ -43,8 +35,7 @@ const nextConfig: NextConfig = {
             value: "camera=(), microphone=(), geolocation=()",
           },
 
-          // CSP inicialmente somente para observacao.
-          // Nao bloqueia recursos enquanto validamos o Preview.
+          // CSP enforced in every environment; local exceptions only in dev.
           {
             key: "Content-Security-Policy",
             value: contentSecurityPolicy,

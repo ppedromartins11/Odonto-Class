@@ -1,5 +1,7 @@
 # Arquitetura de agentes Codex — Odonto Class
 
+> Registro de arquitetura dos agentes. Para a metodologia vigente, consulte [AGENTS.md](../AGENTS.md). Acione especialistas conforme risco, sem exigir ExecPlan ou todos os papéis para cada entrega. Os estados operacionais históricos abaixo não são gates vigentes.
+
 ## Diagnóstico que orientou a divisão
 
 O código é um monólito Next.js 16/React 19/TypeScript com App Router: páginas e componentes em `app/`, Server Actions/Route Handlers em `app/`, regras e clientes Supabase em `lib/`. `supabase/migrations/` contém 0001–0031; o banco concentra RLS, RPCs e integridade. Há testes Vitest unitários junto aos módulos e em `tests/`; `tests/integration/` usa ambiente Supabase fictício. `.github/workflows/ci.yml` roda lint, typecheck, unitários e build em push/PR para `main`; a integração é opt-in via `workflow_dispatch`. `package.json` também expõe scripts de seed/homologação/cleanup que podem escrever remotamente e nunca devem ser executados como teste rotineiro.

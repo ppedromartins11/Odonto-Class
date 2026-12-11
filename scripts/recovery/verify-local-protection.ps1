@@ -1,16 +1,21 @@
 param([Parameter(Mandatory=$true)][string]$Run)
 $ErrorActionPreference = 'Stop'
 try {
-  $expected = 'C:\Users\ppedr\AppData\Local\OdontoClass-Backups\production-20261018T154548Z'
-  if ([IO.Path]::GetFullPath($Run) -cne $expected) { throw 'UNEXPECTED_RUN' }
-  $root = Split-Path -Parent $Run
-  $parent = Split-Path -Parent $root
+  $parent = 'C:\Users\ppedr\AppData\Local'
+  $root = Join-Path $parent 'OdontoClass-Backups'
+  $canonicalRun = [IO.Path]::GetFullPath($Run)
+  if ($Run -cne $canonicalRun -or (Split-Path -Parent $canonicalRun) -cne $root) { throw 'UNEXPECTED_RUN' }
+  $name = Split-Path -Leaf $canonicalRun
+  if ($name -cnotmatch '^production-[0-9]{8}T[0-9]{6}Z$') { throw 'INVALID_RUN_NAME' }
+  $null = [DateTime]::ParseExact($name.Substring(11), 'yyyyMMddTHHmmssZ', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
+  $Run = $canonicalRun
   $user = (New-Object System.Security.Principal.NTAccount('PDRX\ppedr')).Translate([System.Security.Principal.SecurityIdentifier]).Value
   $trusted = @($user,'S-1-5-18','S-1-5-32-544')
   $mutation = [int64]([System.Security.AccessControl.FileSystemRights]::Write -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership)
   $paths = @($parent,$root,$Run,(Join-Path $Run 'database'),(Join-Path $Run 'storage'),(Join-Path $Run 'manifests'),(Join-Path $Run 'restore-rehearsal'))
   foreach ($candidate in $paths) {
     $item = Get-Item -LiteralPath $candidate -Force
+    if (-not $item.PSIsContainer) { throw 'NOT_DIRECTORY' }
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'REPARSE_POINT' }
     $acl = Get-Acl -LiteralPath $candidate
     if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin $trusted) { throw 'UNTRUSTED_OWNER' }
