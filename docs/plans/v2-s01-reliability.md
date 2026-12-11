@@ -39,3 +39,7 @@ Próximo gate: backup lógico novo em destino privado, evidência independente d
 - AGENTS.md torna-se referência única; CLAUDE.md aponta para ela. Use testes proporcionais e paralelismo sem conflito. Não remova scripts de recovery/homologação até mapear uso real e dependências; não reduza gates críticos.
 - Recovery: o relatório de 09/12 registra PASS HTTP integrado (run e886e433-52b8-4a47-a7bb-a39b59deaa49); a instrução explícita posterior do operador informa ainda não homologado. Estado: EVIDÊNCIA DIVERGENTE, não assumir PASS nem repetir restore sem necessidade. A confirmação sanitizada do operador resolve a divergência; outros trabalhos continuam.
 - Próxima fatia: recuperar fatores MFA pendentes do próprio usuário sem remover fatores verificados; regressão de enrollment/retomada. Em trilha independente, reconciliar promoção de save_budget_atomic e ledger/instalação local única. Validar ordem de publicação, rollback/forward-fix e gates 0032–0034 sem executar produção. Priorizar funcionalidade e aceite prático após esses bloqueios.
+
+## Checkpoint OC-07 — 2026-12-11
+
+- Base 9ca7c3c: três workflows PR aprovados. Correção de conversão de horário documental para UTC e formatação no fuso da clínica, com validação civil e regressões sintéticas. CI e revisão independente da alteração pendentes; não homologado. Próxima fatia: OC-04, corrida entre início e cancelamento de atendimento. Sem mudanças de produção.
